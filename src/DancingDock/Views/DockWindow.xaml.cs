@@ -47,6 +47,11 @@ public partial class DockWindow : Window
     /// </summary>
     private const double DigitalClockScale = 1.5;
 
+    // Visual trim applied to the bar background's cross padding: the background
+    // sits 10px closer to the content band on each cross side (top/bottom for
+    // horizontal docks, left/right for vertical ones).
+    private const double BarCrossTrim = 10;
+
     // Magnification state
     private readonly DockAnimationEngine _engine = new();
     private double[] _baseSizes = Array.Empty<double>();
@@ -59,7 +64,10 @@ public partial class DockWindow : Window
     private double _restTotal;
     private double _maxTotal;
     private double _axisLength;   // window length along the dock axis (DIP)
+    private double _iconScale = 1.0;   // auto fit-to-screen icon shrink factor
+    private bool _fitAdjusted;         // guard so the fit rebuild runs once per pass
     private double _thickness;    // window thickness perpendicular (DIP)
+    private double _maxBand;      // widest element band (pedestal/widget area) across the dock (DIP)
     private bool _finalLayoutApplied;
     private DateTime _lastDiagUpdate = DateTime.MinValue;
 
@@ -160,11 +168,12 @@ public partial class DockWindow : Window
     {
         _loaded = true;
         BuildVisuals();
-        // Set the theme bar's brush at startup too: BuildVisuals only computes the
-        // bar geometry (UpdateBarGeometry), the Background brush is applied here so
-        // a bar theme is visible immediately on launch, not only after a theme switch.
-        ApplyBarTheme();
+        // Position first, commit the layout, then draw the bar so the background is
+        // visible immediately on launch (not only after a mouse hover).
         PositionDock();
+        UpdateLayout();
+        ApplyBarTheme();
+        EnsureRenderLoop();
         ApplyDisplayMode();
         StartTimers();
 
@@ -244,7 +253,13 @@ public partial class DockWindow : Window
         _slots.Clear();
         _effects.Clear();
 
-        double iconSize = _vm.Settings.IconSize;
+        // Resolve the orientation BEFORE building any visual so orientation-dependent
+        // elements (e.g. the separator line) use the current edge, not the previous one.
+        _isHorizontal = _vm.Settings.Edge == DockEdge.Top || _vm.Settings.Edge == DockEdge.Bottom;
+
+        // The icon size is scaled by the fit-to-screen factor so a dock with many
+        // items can shrink to fit the screen and stay centred.
+        double iconSize = _vm.Settings.IconSize * _iconScale;
         var theme = _vm.ActiveTheme;
 
         foreach (var item in _vm.Items)
@@ -263,17 +278,32 @@ public partial class DockWindow : Window
                 double sepLabel = theme.LabelsVisible ? theme.LabelFontSize + 6 : 0;
                 double sepTotal = iconSize + sepReflection + sepLabel;
 
-                var line = new Border
-                {
-                    Width = 2,
-                    Height = iconSize * 0.8,
-                    Background = new SolidColorBrush(Color.FromArgb(0x60, 0xFF, 0xFF, 0xFF)),
-                    CornerRadius = new CornerRadius(1),
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Top,
-                    Margin = new Thickness(0, iconSize * 0.1, 0, 0),
-                };
-                var sepGrid = new Grid { Width = 10, Height = sepTotal };
+                // The line runs across the dock axis: vertical for horizontal docks
+                // (top/bottom), horizontal for vertical docks (left/right).
+                var line = _isHorizontal
+                    ? new Border
+                    {
+                        Width = 2,
+                        Height = iconSize * 0.8,
+                        Background = new SolidColorBrush(Color.FromArgb(0x60, 0xFF, 0xFF, 0xFF)),
+                        CornerRadius = new CornerRadius(1),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Top,
+                        Margin = new Thickness(0, iconSize * 0.1, 0, 0),
+                    }
+                    : new Border
+                    {
+                        Width = iconSize * 0.8,
+                        Height = 2,
+                        Background = new SolidColorBrush(Color.FromArgb(0x60, 0xFF, 0xFF, 0xFF)),
+                        CornerRadius = new CornerRadius(1),
+                        HorizontalAlignment = HorizontalAlignment.Left,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(iconSize * 0.1, 0, 0, 0),
+                    };
+                var sepGrid = _isHorizontal
+                    ? new Grid { Width = 10, Height = sepTotal }
+                    : new Grid { Width = sepTotal, Height = 10 };
                 sepGrid.Children.Add(line);
 
                 slot = new DockSlot { Item = item, Element = sepGrid, BaseSize = 10, IsSeparator = true };
@@ -300,8 +330,9 @@ public partial class DockWindow : Window
 
                 // The digital clock is drawn larger than a standard icon so its time and
                 // date stay readable; every other widget keeps the icon size. The element
-                // still reserves the same reflection/label space below the drawing area,
-                // so the content bottom stays aligned with the app-icon pedestals.
+                // still reserves the same reflection/label space below the drawing area;
+                // the dock centres each element's drawing band on the bar's cross centre,
+                // and the widget centres its text block inside that band.
                 double widgetSize = item.WidgetKind == WidgetKind.ClockDigital
                     ? iconSize * DigitalClockScale
                     : iconSize;
@@ -431,11 +462,67 @@ public partial class DockWindow : Window
         double reflectionSpace = _vm.ActiveTheme.ReflectionEnabled ? maxIcon * _vm.ActiveTheme.ReflectionHeightRatio : 0;
         double labelSpace = _vm.ActiveTheme.LabelsVisible ? _vm.ActiveTheme.LabelFontSize + 8 : 0;
 
-        _axisLength = Math.Max(_maxTotal, _restTotal) + 2 * margin;
+        double availAxis = GetAvailableAxisLength();
+
+        // Fit-to-screen: the dock must fit the available work area along its axis so it
+        // can be centred with every item visible. Shrink the spacing first (based on the
+        // REST length), then, if still too long, the icon size.
+        double restLen = _restTotal + 2 * margin;
+        if (_slots.Count > 1 && restLen > availAxis)
+        {
+            double contentNoSpacing = 0;
+            foreach (var s in _slots) contentNoSpacing += s.BaseSize;
+            double needed = (availAxis - 2 * margin - contentNoSpacing) / (_slots.Count - 1);
+            if (needed < spacing)
+            {
+                spacing = Math.Max(0, needed);
+                _restTotal = contentNoSpacing + spacing * (_slots.Count - 1);
+                _maxTotal = _restTotal;
+                restLen = _restTotal + 2 * margin;
+            }
+        }
+
+        if (_slots.Count > 0 && restLen > availAxis && !_fitAdjusted)
+        {
+            double contentNoSpacing = 0;
+            foreach (var s in _slots) contentNoSpacing += s.BaseSize;
+            double availContent = availAxis - 2 * margin - spacing * (_slots.Count - 1);
+            double scale = contentNoSpacing > 0 ? availContent / contentNoSpacing : 1.0;
+            scale = Math.Clamp(scale, 0.4, 1.0);
+            if (scale < _iconScale - 0.01)
+            {
+                _iconScale = scale;
+                _fitAdjusted = true;
+                BuildVisuals(); // rebuild once with the smaller icons
+                return;
+            }
+        }
+
+        // Window length: the magnified total so hover growth fits, but clamped to the
+        // available axis so the dock never overflows the screen and stays centred.
+        _axisLength = Math.Min(Math.Max(_maxTotal, _restTotal) + 2 * margin, availAxis);
         // An empty dock would otherwise collapse to a thin, invisible sliver; keep a
         // minimum footprint so the discoverability hint (and drop target) stays visible.
         if (_slots.Count == 0) _axisLength = Math.Max(_axisLength, 320);
+
         _thickness = maxIcon + 2 * margin + _vm.Settings.LiftAmount + reflectionSpace + labelSpace;
+
+        // Make sure the cross dimension is wide enough for the widest element (e.g.
+        // the digital clock) plus padding, so the bar never clips a wide icon.
+        double maxCross = 0, maxBand = 0;
+        foreach (var s in _slots)
+        {
+            double ext = _isHorizontal ? CrossExtent(s.Element) : CrossWidth(s.Element);
+            maxCross = Math.Max(maxCross, ext);
+            // The band the bar hugs: the icon pedestal / widget drawing area (the top
+            // of the element box) for horizontal docks, the full element width for
+            // vertical docks.
+            maxBand = Math.Max(maxBand, s.IsSeparator
+                ? _vm.Settings.IconSize
+                : (_isHorizontal ? s.BaseSize : ext));
+        }
+        _maxBand = maxBand;
+        if (maxCross > 0) _thickness = Math.Max(_thickness, maxCross + 2 * margin);
 
         if (_isHorizontal)
         {
@@ -556,24 +643,34 @@ public partial class DockWindow : Window
     /// </summary>
     private double CrossAxisOffset(DockSlot slot)
     {
-        double elementExtent = CrossExtent(slot.Element);
+        // The cross axis is vertical for horizontal docks (use element height) and
+        // horizontal for vertical docks (use element width). Using the height for a
+        // vertical dock mis-placed the icons away from the screen edge.
+        double elementExtent = _isHorizontal
+            ? CrossExtent(slot.Element)
+            : CrossWidth(slot.Element);
         if (elementExtent <= 0) elementExtent = slot.BaseSize;
 
         var settings = _vm.Settings;
-        bool anchored = settings.EdgeAnchoredGrowth;
 
-        if (_isHorizontal)
-        {
-            if (!anchored) return (_thickness - elementExtent) / 2.0;
-            // Bottom dock: element bottom pinned to the window bottom, growth
-            // goes upward. Top dock: element top pinned, growth goes downward.
-            return settings.Edge == DockEdge.Bottom ? _thickness - elementExtent : 0;
-        }
-
-        if (!anchored) return (_thickness - elementExtent) / 2.0;
-        // Left dock: element left pinned, growth goes right. Right dock: right
-        // pinned, growth goes left.
-        return settings.Edge == DockEdge.Right ? _thickness - elementExtent : 0;
+        // Concentric band placement: the bar hugs the widest element band (icon
+        // pedestal / widget drawing area) with equal padding on both sides, and every
+        // element is placed so its own band is centred on the bar's cross centre.
+        // The bar's outer edge therefore lands flush with the window edge at distance
+        // 0 on every edge, and a taller/wider element (the digital clock) sits
+        // centred in the bar instead of sticking out past it. The remaining thickness
+        // stays as headroom on the inner side for the magnified icon to grow into.
+        // Use the same (trimmed) cross padding the bar geometry uses, so the bar's
+        // outer edge lands exactly on the window edge at distance 0 on every edge.
+        double pad = ResolveBarPadding().CrossStart;
+        bool atEnd = settings.Edge == DockEdge.Bottom || settings.Edge == DockEdge.Right;
+        // Separators draw their line centred on the icon pedestal band, so their
+        // placement band is the pedestal (iconSize), not the 10px along-axis size.
+        double band = slot.IsSeparator
+            ? _vm.Settings.IconSize
+            : (_isHorizontal ? slot.BaseSize : elementExtent);
+        double barCentre = atEnd ? _thickness - pad - _maxBand / 2.0 : pad + _maxBand / 2.0;
+        return barCentre - band / 2.0;
     }
 
     /// <summary>
@@ -606,6 +703,26 @@ public partial class DockWindow : Window
     // Positioning
     // ------------------------------------------------------------------
 
+    /// <summary>
+    /// Available length (DIP) of the monitor work area along the dock axis: the
+    /// width for horizontal docks, the height for vertical ones. Used to shrink the
+    /// dock so it fits on screen and can be centred.
+    /// </summary>
+    private double GetAvailableAxisLength()
+    {
+        try
+        {
+            var monitor = _vm.MonitorService.ResolveMonitor(_vm.Settings.MonitorName);
+            double scale = monitor.Scale;
+            var wa = monitor.WorkArea;
+            return _isHorizontal ? wa.Width / scale : wa.Height / scale;
+        }
+        catch
+        {
+            return double.MaxValue;
+        }
+    }
+
     private void PositionDock()
     {
         try
@@ -616,12 +733,21 @@ public partial class DockWindow : Window
             int pxLength = (int)Math.Ceiling(_axisLength * scale);
             int pxThick = (int)Math.Ceiling(_thickness * scale);
 
+            // ComputeDockRect expects (dockWidth, dockHeight) in window terms. For a
+            // horizontal dock the width is the axis length; for a vertical dock the
+            // width is the thickness and the height is the axis length. Passing the
+            // raw (length, thickness) for both orientations swapped them for vertical
+            // docks, mis-placing the window mid-screen and clipping the icons.
+            int pxWidth = _isHorizontal ? pxLength : pxThick;
+            int pxHeight = _isHorizontal ? pxThick : pxLength;
+
             var (x, y, w, h) = DockLayoutCalculator.ComputeDockRect(
-                pxLength, pxThick,
+                pxWidth, pxHeight,
                 _vm.Settings.Edge, _vm.Settings.Alignment,
                 _vm.Settings.EdgeDistance, _vm.Settings.Offset,
-                // The work area, not the full monitor: the dock must stay clear of
-                // the taskbar, otherwise its edge ends up hidden behind it.
+                // The work area: where a taskbar is present its height/width is already
+                // subtracted, so the value 0 sits just above it (0 + taskbar size). On
+                // edges without a taskbar the work area equals the bounds, so 0 is flush.
                 monitor.WorkArea);
 
             var (dx, dy, dw, dh) = DockLayoutCalculator.ToDip(x, y, w, h, scale);
@@ -1412,7 +1538,7 @@ public partial class DockWindow : Window
         foreach (DockEdge edge in Enum.GetValues<DockEdge>())
         {
             var mi = new MenuItem { Header = loc.Get("Edge_" + edge), IsCheckable = true, IsChecked = _vm.Settings.Edge == edge };
-            mi.Click += (_, _) => { _vm.Settings.Edge = edge; _vm.Save(); RebuildAndReposition(); };
+            mi.Click += (_, _) => { _vm.Settings.Edge = edge; _vm.Save(); OnSettingsChanged(); };
             posMenu.Items.Add(mi);
         }
         menu.Items.Add(posMenu);
@@ -2092,13 +2218,15 @@ public partial class DockWindow : Window
 
         if (_isHorizontal)
         {
-            // Cross axis is vertical: centre the bar on the icons.
-            double cross = Math.Max(padT, padB);
+            // Cross axis is vertical: centre the bar on the icons, then trim the
+            // requested 10px from the top and bottom edges of the background.
+            double cross = Math.Max(0, Math.Max(padT, padB) - BarCrossTrim);
             return new BarGeometryCalculator.Padding(padL, padR, cross, cross);
         }
 
-        // Cross axis is horizontal: centre the bar on the icons.
-        double crossV = Math.Max(padL, padR);
+        // Cross axis is horizontal: centre the bar on the icons, then trim the
+        // requested 10px from the outer and inner edges of the background.
+        double crossV = Math.Max(0, Math.Max(padL, padR) - BarCrossTrim);
         return new BarGeometryCalculator.Padding(padT, padB, crossV, crossV);
     }
 
@@ -2178,8 +2306,6 @@ public partial class DockWindow : Window
         var crossStarts = new List<double>(n);
         var crossEnds = new List<double>(n);
         double restCrossLo = double.MaxValue, restCrossHi = double.MinValue;
-        double iconCenterSum = 0, iconHalfSum = 0;
-        int iconCount = 0;
 
         for (int i = 0; i < n; i++)
         {
@@ -2200,7 +2326,9 @@ public partial class DockWindow : Window
             double crossOffset = CrossAxisOffset(slot);
             double fullCross = _isHorizontal ? CrossExtent(slot.Element) : CrossWidth(slot.Element);
             if (fullCross <= 0) fullCross = slot.BaseSize;
-            double band = _isHorizontal ? slot.BaseSize : fullCross;
+            double band = slot.IsSeparator
+                ? _vm.Settings.IconSize
+                : (_isHorizontal ? slot.BaseSize : fullCross);
             var (cStart, cEnd) = BarGeometryCalculator.CrossBandSpan(crossOffset, band, fullCross, scale, crossOrigin);
             crossStarts.Add(cStart);
             crossEnds.Add(cEnd);
@@ -2209,28 +2337,12 @@ public partial class DockWindow : Window
             var (rStart, rEnd) = BarGeometryCalculator.CrossBandSpan(crossOffset, band, fullCross, 1.0, crossOrigin);
             restCrossLo = Math.Min(restCrossLo, rStart);
             restCrossHi = Math.Max(restCrossHi, rEnd);
-            // Separators are narrow slots (BaseSize=10); exclude them from the icon
-            // band average so the fixed-height bar hugs the real icons.
-            if (!slot.IsSeparator)
-            {
-                iconCenterSum += (rStart + rEnd) / 2.0;
-                iconHalfSum += (rEnd - rStart) / 2.0;
-                iconCount++;
-            }
         }
 
-        // Fixed-height themes (Aero/Royal glass): hug the icons' own band (centred,
-        // equal half-height) instead of the raw union. A single taller slot would
-        // otherwise stretch the union upwards and leave the top border larger than
-        // the bottom one at rest; hugging the icon band keeps top == bottom and
-        // both compact.
-        if (_vm.ActiveTheme.BarFixedHeight && iconCount > 0)
-        {
-            double iconCenter = iconCenterSum / iconCount;
-            double iconHalf = iconHalfSum / iconCount;
-            restCrossLo = iconCenter - iconHalf;
-            restCrossHi = iconCenter + iconHalf;
-        }
+        // The rest cross span is the union of the element bands. Because every
+        // element is placed concentrically on the bar's cross centre (see
+        // CrossAxisOffset), that union is symmetric around the centre, so the bar
+        // keeps equal padding top/bottom and its outer edge stays flush at 0.
 
         // Themes with BarFixedHeight (Aero/Royal glass) only expand along the
         // dock axis: the cross span stays frozen to the rest union even when
@@ -2280,9 +2392,19 @@ public partial class DockWindow : Window
     private void OnSettingsChanged()
     {
         if (!_loaded) return;
+        // Re-evaluate the fit-to-screen shrink from scratch on any settings change.
+        _iconScale = 1.0;
+        _fitAdjusted = false;
         BuildVisuals();
-        ApplyBarTheme();
+        // Position first so the adaptive bar geometry is computed against the final
+        // window size/orientation; otherwise the bar is stale (and looks missing)
+        // while the dock is being repositioned in real time.
         PositionDock();
+        // Commit the new window size before drawing the bar, then run a few render
+        // frames so the layered window repaints the bar without needing a mouse hover.
+        UpdateLayout();
+        ApplyBarTheme();
+        EnsureRenderLoop();
         ApplyDisplayMode();
         SyncCursorHook();
         if (!_vm.Settings.DiagnosticMode) DiagBorder.Visibility = Visibility.Collapsed;

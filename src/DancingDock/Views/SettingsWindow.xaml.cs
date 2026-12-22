@@ -19,6 +19,11 @@ public partial class SettingsWindow : Window
     private readonly MainViewModel _vm;
     private string _settingsSnapshot = "{}";
     private bool _loading = true;
+    // Track whether the user actually touched the edge/alignment combos in this
+    // window session, so Apply() never clobbers a value changed elsewhere (e.g. the
+    // dock's right-click edge menu) while the settings window was open.
+    private bool _edgeTouched;
+    private bool _alignTouched;
 
     public SettingsWindow(MainViewModel vm)
     {
@@ -248,6 +253,7 @@ public partial class SettingsWindow : Window
         }
         SelectByTag(CmbMonitor, s.MonitorName);
 
+        SldDistance.Value = Clamp(s.EdgeDistance, SldDistance);
         TxtDistance.Text = s.EdgeDistance.ToString();
         TxtOffset.Text = s.Offset.ToString();
 
@@ -318,6 +324,7 @@ public partial class SettingsWindow : Window
     {
         TxtIconSize.Text = ((int)SldIconSize.Value).ToString();
         TxtSpacing.Text = ((int)SldSpacing.Value).ToString();
+        TxtDistance.Text = ((int)SldDistance.Value).ToString();
         TxtBarPadding.Text = ((int)SldBarPadding.Value).ToString();
         TxtBarCorner.Text = ((int)SldBarCorner.Value).ToString();
         TxtMaxSize.Text = ((int)SldMaxSize.Value).ToString();
@@ -341,6 +348,19 @@ public partial class SettingsWindow : Window
     {
         foreach (var slider in new[] { SldIconSize, SldSpacing, SldMaxSize, SldRadius, SldDuration, SldLift, SldWidgetInterval, SldTooltipOpacity })
             slider.ValueChanged += (_, _) => { if (!_loading) UpdateSliderLabels(); };
+
+        // Edge distance: negative values let the dock slide under the taskbar or off
+        // the screen edge (only a sliver stays visible). Applied on Save/Apply.
+        SldDistance.ValueChanged += (_, _) => { if (!_loading) { UpdateSliderLabels(); ApplyLive(); } };
+
+        // Remember whether the user touched the position combos so Apply() only writes
+        // them when they were actually changed in this session.
+        CmbEdge.SelectionChanged += (_, _) => { if (!_loading) { _edgeTouched = true; ApplyLive(); } };
+        CmbAlignment.SelectionChanged += (_, _) => { if (!_loading) { _alignTouched = true; ApplyLive(); } };
+
+        // Appearance sliders apply in real time so the running dock updates live.
+        foreach (var slider in new[] { SldIconSize, SldSpacing, SldMaxSize, SldDuration, SldLift })
+            slider.ValueChanged += (_, _) => { if (!_loading) ApplyLive(); };
 
         // Magnification engine controls: live preview on the running dock.
         foreach (var slider in new[] { SldTrackTau, SldActivateTau, SldDeactivateTau, SldLaunchGlowMs, SldMaxScale })
@@ -517,10 +537,14 @@ public partial class SettingsWindow : Window
         s.LiftAmount = SldLift.Value;
         ApplyEngineSettings();
 
-        if (CmbEdge.SelectedItem is ComboBoxItem ei && ei.Tag is DockEdge edge) s.Edge = edge;
-        if (CmbAlignment.SelectedItem is ComboBoxItem ai && ai.Tag is DockAlignment align) s.Alignment = align;
+        // Only write edge/alignment when the user actually changed them here, so a
+        // value set elsewhere (dock right-click menu) is not reverted by a stale combo.
+        if (_edgeTouched && CmbEdge.SelectedItem is ComboBoxItem ei && ei.Tag is DockEdge edge) s.Edge = edge;
+        if (_alignTouched && CmbAlignment.SelectedItem is ComboBoxItem ai && ai.Tag is DockAlignment align) s.Alignment = align;
         if (CmbMonitor.SelectedItem is ComboBoxItem mi) s.MonitorName = mi.Tag?.ToString() ?? "";
-        if (int.TryParse(TxtDistance.Text, out int distance)) s.EdgeDistance = Math.Max(0, distance);
+        // Negative distance is allowed so the dock can slide under the taskbar or off
+        // the screen edge (only a sliver stays visible).
+        if (int.TryParse(TxtDistance.Text, out int distance)) s.EdgeDistance = Math.Clamp(distance, -500, 500);
         if (int.TryParse(TxtOffset.Text, out int offset)) s.Offset = offset;
 
         if (CmbDisplayMode.SelectedItem is ComboBoxItem di && di.Tag is DisplayMode mode) s.DisplayMode = mode;
@@ -561,6 +585,27 @@ public partial class SettingsWindow : Window
         _vm.Save();
         _vm.RaiseSettingsChanged();
         _settingsSnapshot = JsonSerializer.Serialize(s); // cancel no longer reverts
+    }
+
+    /// <summary>
+    /// Applies the current UI values to the live settings and refreshes the running
+    /// dock immediately (no save), so changes appear in real time while adjusting.
+    /// Edge/alignment are only written when the user touched them, to avoid clobbering
+    /// a value changed elsewhere while this window is open.
+    /// </summary>
+    private void ApplyLive()
+    {
+        var s = _vm.Settings;
+        s.IconSize = SldIconSize.Value;
+        s.IconSpacing = SldSpacing.Value;
+        s.MaxIconSize = SldMaxSize.Value;
+        s.AnimationDurationMs = SldDuration.Value;
+        s.LiftAmount = SldLift.Value;
+        if (_edgeTouched && CmbEdge.SelectedItem is ComboBoxItem ei && ei.Tag is DockEdge edge) s.Edge = edge;
+        if (_alignTouched && CmbAlignment.SelectedItem is ComboBoxItem ai && ai.Tag is DockAlignment align) s.Alignment = align;
+        if (int.TryParse(TxtDistance.Text, out int d)) s.EdgeDistance = Math.Clamp(d, -500, 500);
+        if (int.TryParse(TxtOffset.Text, out int o)) s.Offset = o;
+        _vm.RaiseSettingsChanged();
     }
 
     private void RestoreSnapshot()

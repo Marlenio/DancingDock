@@ -560,20 +560,25 @@ public class ClockDigitalWidget : WidgetVisual
         double dateFont = WidgetSize * 0.19;
         double gap = WidgetSize * 0.06;
 
+        // The chosen colour (Properties > Colors) tints both the time and the date;
+        // the date keeps a reduced alpha so the time stays the dominant element.
+        Color baseColor = ResolveAccentColor() ?? Color.FromRgb(0xE8, 0xEC, 0xF2);
+        Brush timeBrush = ResolveAccentBrush() ?? TextBrush;
+        Brush dateBrush = new SolidColorBrush(Color.FromArgb(0xC0, baseColor.R, baseColor.G, baseColor.B));
+
         var ft = new FormattedText(DateTime.Now.ToString("HH:mm"),
             System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-            new Typeface("Segoe UI"), timeFont, ResolveAccentBrush() ?? TextBrush, 1.0);
+            new Typeface("Segoe UI"), timeFont, timeBrush, 1.0);
 
         var ft2 = new FormattedText(DateTime.Now.ToString("dd MMM"),
             System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-            new Typeface("Segoe UI"), dateFont, new SolidColorBrush(Color.FromArgb(0xA0, 0xE8, 0xEC, 0xF2)), 1.0);
+            new Typeface("Segoe UI"), dateFont, dateBrush, 1.0);
 
         double totalH = ft.Height + gap + ft2.Height;
-        // Bottom-align the time+date block to the pedestal (the bottom of the
-        // drawing area) so the enlarged clock rests on the same baseline as the
-        // app icons. Centering it in the taller drawing area would make it float
-        // above the icons instead of sitting on the dock.
-        double topY = WidgetSize - totalH;
+        // Vertically centre the time+date block inside the drawing area. The dock
+        // centres the whole drawing band on the bar's cross centre, so centring the
+        // block here makes the clock sit centred in the bar, like the icons.
+        double topY = (WidgetSize - totalH) / 2.0;
         dc.DrawText(ft, new Point((WidgetSize - ft.Width) / 2, topY));
         dc.DrawText(ft2, new Point((WidgetSize - ft2.Width) / 2, topY + ft.Height + gap));
     }

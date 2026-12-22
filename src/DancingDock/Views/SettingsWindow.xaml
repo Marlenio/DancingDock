@@ -187,6 +187,7 @@
                         <ComboBox x:Name="CmbMonitor" Margin="0,0,0,12"/>
 
                         <TextBlock x:Name="LblDistance" FontWeight="SemiBold" Margin="0,8,0,4" Foreground="#D8DEE6"/>
+                        <Slider x:Name="SldDistance" Minimum="-500" Maximum="500" Margin="0,0,0,4"/>
                         <TextBox x:Name="TxtDistance" Margin="0,0,0,12"/>
 
                         <TextBlock x:Name="LblOffset" FontWeight="SemiBold" Margin="0,8,0,4" Foreground="#D8DEE6"/>
