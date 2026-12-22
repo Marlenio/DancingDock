@@ -1,0 +1,44 @@
+<Window x:Class="DancingDock.Views.DockWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="DancingDock"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        ShowActivated="False"
+        Focusable="False"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Ideal">
+    <Grid x:Name="RootGrid" Background="Transparent">
+        <!--
+            Invisible click surface. The dock is a layered window (AllowsTransparency),
+            and Windows hit-tests layered windows per pixel: where the composited alpha
+            is 0 the mouse message never reaches this window, it falls through to the
+            window underneath. With a fully transparent bar nothing inside the dock
+            would be clickable, so the right-click context menu could not open.
+            Alpha 1 is visually indistinguishable from transparent but keeps the pixel
+            alive for hit-testing.
+        -->
+        <Border x:Name="HitSurface" Background="#01000000"/>
+        <Border x:Name="BarBorder" Visibility="Collapsed" IsHitTestVisible="False"/>
+        <Canvas x:Name="IconsCanvas" Background="Transparent"/>
+        <Border x:Name="DropIndicator" Visibility="Collapsed" IsHitTestVisible="False"
+                CornerRadius="3" Background="#884A90D9"/>
+        <Border x:Name="EmptyHint" Visibility="Collapsed" IsHitTestVisible="False"
+                HorizontalAlignment="Center" VerticalAlignment="Center"
+                CornerRadius="10" Background="#CC1C1C1C" Padding="16,9">
+            <TextBlock x:Name="EmptyHintText" TextAlignment="Center" FontSize="13"
+                       Foreground="#F0FFFFFF" TextWrapping="Wrap" MaxWidth="260"/>
+        </Border>
+        <!-- Diagnostic overlay (toggleable in Settings > Magnification). -->
+        <Border x:Name="DiagBorder" Visibility="Collapsed" IsHitTestVisible="False"
+                HorizontalAlignment="Left" VerticalAlignment="Top"
+                CornerRadius="6" Background="#B0101010" Padding="8,5" Margin="6">
+            <TextBlock x:Name="DiagText" FontFamily="Consolas" FontSize="11"
+                       Foreground="#E07CFC9E" TextWrapping="NoWrap"/>
+        </Border>
+    </Grid>
+</Window>

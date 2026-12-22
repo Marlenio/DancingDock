@@ -1,0 +1,665 @@
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using DancingDock.Models;
+using DancingDock.Rendering;
+using DancingDock.Services;
+using DancingDock.ViewModels;
+using Microsoft.Win32;
+
+namespace DancingDock.Views;
+
+/// <summary>
+/// Application settings window. Edits apply live to the view-model; OK saves
+/// and notifies the dock, Cancel restores the snapshot taken at open time.
+/// </summary>
+public partial class SettingsWindow : Window
+{
+    private readonly MainViewModel _vm;
+    private string _settingsSnapshot = "{}";
+    private bool _loading = true;
+
+    public SettingsWindow(MainViewModel vm)
+    {
+        InitializeComponent();
+        _vm = vm;
+
+        Localize();
+        LoadValues();
+        WireEvents();
+        _loading = false;
+    }
+
+    // ------------------------------------------------------------------
+    // Localization
+    // ------------------------------------------------------------------
+
+    private void Localize()
+    {
+        var loc = L.Current;
+        Title = loc.Get("Settings");
+
+        TabGeneral.Header = loc.Get("Set_General");
+        TabAppearance.Header = loc.Get("Set_Appearance");
+        TabMagnification.Header = loc.Get("Set_Animations");
+        TabPosition.Header = loc.Get("Set_Position");
+        TabBehavior.Header = loc.Get("Set_Behavior");
+        TabWidgets.Header = loc.Get("Set_Widgets");
+
+        LblLanguage.Text = loc.Get("Set_Language");
+        LblUiTheme.Text = loc.Get("Set_UiTheme");
+        ChkAutoStart.Content = loc.Get("Set_AutoStart");
+        TxtAutoStartNote.Text = loc.Get("Set_AutoStartNote");
+
+        LblTheme.Text = loc.Get("Set_Themes");
+        LblIconSize.Text = loc.Get("Set_IconSize");
+        LblSpacing.Text = loc.Get("Set_IconSpacing");
+
+        LblAdaptiveBarSection.Text = loc.Get("Set_AdaptiveBarSection");
+        ChkAdaptiveBar.Content = loc.Get("Set_AdaptiveBar");
+        LblBarPadding.Text = loc.Get("Set_BarPadding");
+        LblBarHeightMode.Text = loc.Get("Set_BarHeightMode");
+        ChkBarCornerOverride.Content = loc.Get("Set_BarCornerOverride");
+        LblBarCorner.Text = loc.Get("Set_BarCorner");
+
+        ChkMagnification.Content = loc.Get("Set_Magnification");
+        LblMaxSize.Text = loc.Get("Set_MaxIconSize");
+        LblRadius.Text = loc.Get("Set_MagRadiusItems");
+        LblDuration.Text = loc.Get("Set_AnimDuration");
+        LblLift.Text = loc.Get("Set_LiftAmount");
+
+        LblMagEngine.Text = loc.Get("Set_MagEngine");
+        LblCurve.Text = loc.Get("Set_MagCurve");
+        LblMaxScale.Text = loc.Get("Set_MagMaxScale");
+        LblDisplacement.Text = loc.Get("Set_MagDisplacement");
+        LblTrackTau.Text = loc.Get("Set_MagTrackTau");
+        LblActivateTau.Text = loc.Get("Set_MagActivateTau");
+        LblDeactivateTau.Text = loc.Get("Set_MagDeactivateTau");
+        ChkScaleBases.Content = loc.Get("Set_MagScaleBases");
+        ChkScaleReflections.Content = loc.Get("Set_MagScaleReflections");
+        ChkDynamicRelayout.Content = loc.Get("Set_MagDynamicRelayout");
+        ChkEdgeAnchor.Content = loc.Get("Set_MagEdgeAnchor");
+        ChkLaunchGlow.Content = loc.Get("Set_MagLaunchGlow");
+        LblLaunchGlowMs.Text = loc.Get("Set_MagLaunchGlowMs");
+        ChkDiagnosticMode.Content = loc.Get("Set_MagDiagnostic");
+        BtnResetMag.Content = loc.Get("Set_MagResetDefaults");
+
+        LblEdge.Text = loc.Get("Set_Edge");
+        LblAlignment.Text = loc.Get("Set_Alignment");
+        LblMonitor.Text = loc.Get("Set_Monitor");
+        LblDistance.Text = loc.Get("Set_Distance");
+        LblOffset.Text = loc.Get("Set_Offset");
+
+        LblDisplayMode.Text = loc.Get("Set_DisplayMode");
+        ChkLiftAboveTopmost.Content = loc.Get("Set_LiftAboveTopmost");
+        ChkLiftAboveTopmost.ToolTip = loc.Get("Set_LiftAboveTopmostHint");
+        LblDefaultClick.Text = loc.Get("Set_ClickBehavior");
+        ChkRunningIndicator.Content = loc.Get("Set_ShowIndicator");
+        ChkShowNonDocked.Content = loc.Get("Set_ShowNonDocked");
+        ChkHideFullscreen.Content = loc.Get("Set_HideFullscreen");
+        ChkAnimateAutoHide.Content = loc.Get("Set_AnimateAutoHide");
+        ChkTooltips.Content = loc.Get("Set_Tooltips");
+        LblTooltipDelay.Text = loc.Get("Set_TooltipDelay");
+        LblTooltipOpacity.Text = loc.Get("Set_TooltipOpacity");
+        LblTooltipFontSize.Text = loc.Get("Set_TooltipFontSize");
+        LblTooltipFontColor.Text = loc.Get("Set_TooltipFontColor");
+        LblTooltipBgColor.Text = loc.Get("Set_TooltipBgColor");
+        ChkShortcutArrows.Content = loc.Get("Set_ShowShortcutArrows");
+        LblShowDelay.Text = loc.Get("Set_AutoHideShowDelay");
+        LblHideDelay.Text = loc.Get("Set_AutoHideHideDelay");
+        LblActivationZone.Text = loc.Get("Set_AutoHideZone");
+
+        LblWidgetInterval.Text = loc.Get("Set_WidgetInterval");
+        LblData.Text = loc.Get("Set_Data");
+        BtnExport.Content = loc.Get("Set_Export");
+        BtnImport.Content = loc.Get("Set_Import");
+        BtnReset.Content = loc.Get("Set_Reset");
+        BtnClearIconCache.Content = loc.Get("Set_ClearIconCache");
+        BtnApply.Content = loc.Get("Apply");
+        BtnOk.Content = loc.Get("OK");
+        BtnCancel.Content = loc.Get("Cancel");
+    }
+
+    // ------------------------------------------------------------------
+    // Load current values
+    // ------------------------------------------------------------------
+
+    private void LoadValues()
+    {
+        var s = _vm.Settings;
+        var loc = L.Current;
+
+        _settingsSnapshot = JsonSerializer.Serialize(s);
+
+        // Language
+        CmbLanguage.Items.Add(new ComboBoxItem { Content = loc.Get("Set_Lang_System"), Tag = "" });
+        CmbLanguage.Items.Add(new ComboBoxItem { Content = "English", Tag = "en" });
+        CmbLanguage.Items.Add(new ComboBoxItem { Content = "Italiano", Tag = "it" });
+        SelectByTag(CmbLanguage, s.Language);
+
+        // UI theme
+        CmbUiTheme.Items.Add(new ComboBoxItem { Content = loc.Get("Set_ThemeAuto"), Tag = "auto" });
+        CmbUiTheme.Items.Add(new ComboBoxItem { Content = loc.Get("Set_ThemeLight"), Tag = "light" });
+        CmbUiTheme.Items.Add(new ComboBoxItem { Content = loc.Get("Set_ThemeDark"), Tag = "dark" });
+        SelectByTag(CmbUiTheme, s.UiTheme);
+
+        ChkAutoStart.IsChecked = s.AutoStart;
+
+        // Themes
+        foreach (var theme in _vm.GetAllThemes())
+        {
+            var radio = new RadioButton
+            {
+                Content = theme.DisplayName,
+                GroupName = "Themes",
+                IsChecked = theme.Name == s.ActiveTheme,
+                Margin = new Thickness(0, 3, 0, 3),
+                Foreground = new SolidColorBrush(Color.FromRgb(0xD8, 0xDE, 0xE6)),
+                Tag = theme.Name
+            };
+            radio.Checked += (_, _) =>
+            {
+                if (!_loading && radio.Tag is string name)
+                    _vm.SetTheme(name);
+            };
+            ThemePanel.Children.Add(radio);
+        }
+
+        SldIconSize.Value = Clamp(s.IconSize, SldIconSize);
+        SldSpacing.Value = Clamp(s.IconSpacing, SldSpacing);
+        TxtIconSize.Text = ((int)s.IconSize).ToString();
+        TxtSpacing.Text = ((int)s.IconSpacing).ToString();
+        ChkShortcutArrows.IsChecked = s.ShowShortcutArrows;
+
+        // Adaptive background
+        ChkAdaptiveBar.IsChecked = s.AdaptiveBarEnabled;
+        SldBarPadding.Value = Clamp(s.BarPadding, SldBarPadding);
+        foreach (BarHeightMode mode in Enum.GetValues<BarHeightMode>())
+        {
+            string key = mode == BarHeightMode.Fixed ? "BarHeight_Fixed" : "BarHeight_Dynamic";
+            CmbBarHeightMode.Items.Add(new ComboBoxItem { Content = loc.Get(key), Tag = mode });
+        }
+        SelectByTag(CmbBarHeightMode, s.BarHeightMode);
+        bool cornerOverride = s.BarCornerRadiusOverride.HasValue;
+        ChkBarCornerOverride.IsChecked = cornerOverride;
+        SldBarCorner.IsEnabled = cornerOverride;
+        SldBarCorner.Value = s.BarCornerRadiusOverride.HasValue
+            ? Clamp(s.BarCornerRadiusOverride.Value, SldBarCorner)
+            : 0;
+
+        ChkMagnification.IsChecked = s.MagnificationEnabled;
+        SldMaxSize.Value = Clamp(s.MaxIconSize, SldMaxSize);
+        SldRadius.Value = Clamp(s.MagnificationRadiusItems, SldRadius);
+        SldDuration.Value = Clamp(s.AnimationDurationMs, SldDuration);
+        SldLift.Value = Clamp(s.LiftAmount, SldLift);
+
+        // Magnification engine
+        foreach (MagnificationCurve curve in Enum.GetValues<MagnificationCurve>())
+        {
+            string key = curve switch
+            {
+                MagnificationCurve.Gaussian => "Curve_Gaussian",
+                MagnificationCurve.Smoothstep => "Curve_Smoothstep",
+                _ => "Curve_RaisedCosine",
+            };
+            CmbCurve.Items.Add(new ComboBoxItem { Content = loc.Get(key), Tag = curve });
+        }
+        SelectByTag(CmbCurve, s.MagnificationCurve);
+        SldMaxScale.Value = Clamp(s.MagnificationMaxScale * 100, SldMaxScale);
+        foreach (DisplacementLimit dl in Enum.GetValues<DisplacementLimit>())
+        {
+            string key = dl switch
+            {
+                DisplacementLimit.Minimal => "Disp_Minimal",
+                DisplacementLimit.Full => "Disp_Full",
+                _ => "Disp_Balanced",
+            };
+            CmbDisplacement.Items.Add(new ComboBoxItem { Content = loc.Get(key), Tag = dl });
+        }
+        SelectByTag(CmbDisplacement, s.HorizontalDisplacementLimit);
+        SldTrackTau.Value = Clamp(s.TrackTauMs, SldTrackTau);
+        SldActivateTau.Value = Clamp(s.ActivateTauMs, SldActivateTau);
+        SldDeactivateTau.Value = Clamp(s.DeactivateTauMs, SldDeactivateTau);
+        ChkScaleBases.IsChecked = s.ScaleBases;
+        ChkScaleReflections.IsChecked = s.ScaleReflections;
+        ChkDynamicRelayout.IsChecked = s.DynamicRelayout;
+        ChkEdgeAnchor.IsChecked = s.EdgeAnchoredGrowth;
+        ChkLaunchGlow.IsChecked = s.LaunchGlowEnabled;
+        SldLaunchGlowMs.Value = Clamp(s.LaunchGlowMs, SldLaunchGlowMs);
+        ChkDiagnosticMode.IsChecked = s.DiagnosticMode;
+
+        UpdateSliderLabels();
+
+        // Position
+        foreach (DockEdge edge in Enum.GetValues<DockEdge>())
+            CmbEdge.Items.Add(new ComboBoxItem { Content = loc.Get("Edge_" + edge), Tag = edge });
+        SelectByTag(CmbEdge, s.Edge);
+
+        foreach (DockAlignment align in Enum.GetValues<DockAlignment>())
+            CmbAlignment.Items.Add(new ComboBoxItem { Content = loc.Get("Align_" + align), Tag = align });
+        SelectByTag(CmbAlignment, s.Alignment);
+
+        CmbMonitor.Items.Add(new ComboBoxItem { Content = loc.Get("Set_MonitorPrimary"), Tag = "" });
+        foreach (var monitor in _vm.MonitorService.GetMonitors())
+        {
+            var label = $"{monitor.DeviceName}  ({monitor.Bounds.Width}×{monitor.Bounds.Height} @ {monitor.Dpi / 96.0:0.##}x)";
+            CmbMonitor.Items.Add(new ComboBoxItem { Content = label, Tag = monitor.DeviceName });
+        }
+        SelectByTag(CmbMonitor, s.MonitorName);
+
+        TxtDistance.Text = s.EdgeDistance.ToString();
+        TxtOffset.Text = s.Offset.ToString();
+
+        // Behavior
+        foreach (DisplayMode mode in Enum.GetValues<DisplayMode>())
+            CmbDisplayMode.Items.Add(new ComboBoxItem { Content = loc.Get("Mode_" + mode), Tag = mode });
+        SelectByTag(CmbDisplayMode, s.DisplayMode);
+        ChkLiftAboveTopmost.IsChecked = s.LiftAboveTopmost;
+
+        foreach (ClickBehavior behavior in Enum.GetValues<ClickBehavior>())
+        {
+            string key = behavior switch
+            {
+                ClickBehavior.AlwaysNewInstance => "Click_AlwaysNew",
+                ClickBehavior.ActivateExisting => "Click_Activate",
+                _ => "Click_IfNotRunning"
+            };
+            CmbDefaultClick.Items.Add(new ComboBoxItem { Content = loc.Get(key), Tag = behavior });
+        }
+        SelectByTag(CmbDefaultClick, s.DefaultClickBehavior);
+
+        ChkRunningIndicator.IsChecked = s.ShowRunningIndicator;
+        ChkShowNonDocked.IsChecked = s.ShowOpenNonDockedApps;
+        ChkHideFullscreen.IsChecked = s.HideOnFullscreen;
+        ChkAnimateAutoHide.IsChecked = s.AnimateAutoHide;
+        ChkTooltips.IsChecked = s.TooltipsEnabled;
+        TxtTooltipDelay.Text = s.TooltipDelayMs.ToString();
+        SldTooltipOpacity.Value = Clamp(s.TooltipOpacity * 100, SldTooltipOpacity);
+        TxtTooltipOpacity.Text = ((int)SldTooltipOpacity.Value) + "%";
+        TxtTooltipFontSize.Text = s.TooltipFontSize.ToString("0.#");
+        TxtTooltipFontColor.Text = s.TooltipFontColor;
+        BtnTooltipFontColor.Background = new SolidColorBrush(ParseColorOr(s.TooltipFontColor, Color.FromRgb(0xF2, 0xF5, 0xF9)));
+        TxtTooltipBgColor.Text = s.TooltipBackgroundColor;
+        BtnTooltipBgColor.Background = new SolidColorBrush(ParseColorOr(s.TooltipBackgroundColor, Color.FromRgb(0x1E, 0x24, 0x2C)));
+        TxtShowDelay.Text = s.AutoHideShowDelayMs.ToString();
+        TxtHideDelay.Text = s.AutoHideHideDelayMs.ToString();
+        TxtActivationZone.Text = s.AutoHideActivationZone.ToString();
+
+        SldWidgetInterval.Value = Clamp(s.WidgetUpdateIntervalMs, SldWidgetInterval);
+        TxtWidgetInterval.Text = s.WidgetUpdateIntervalMs + " ms";
+
+        TxtConfigPath.Text = _vm.ConfigService.ConfigFilePath;
+    }
+
+    private static double Clamp(double value, Slider slider)
+        => Math.Clamp(value, slider.Minimum, slider.Maximum);
+
+    private static Color ParseColorOr(string text, Color fallback)
+    {
+        try { return (Color)ColorConverter.ConvertFromString(text); }
+        catch { return fallback; }
+    }
+
+    private static void SelectByTag(ComboBox combo, object value)
+    {
+        foreach (ComboBoxItem item in combo.Items)
+        {
+            if (Equals(item.Tag?.ToString() ?? string.Empty, value?.ToString() ?? string.Empty)
+                || Equals(item.Tag, value))
+            {
+                combo.SelectedItem = item;
+                return;
+            }
+        }
+    }
+
+    private void UpdateSliderLabels()
+    {
+        TxtIconSize.Text = ((int)SldIconSize.Value).ToString();
+        TxtSpacing.Text = ((int)SldSpacing.Value).ToString();
+        TxtBarPadding.Text = ((int)SldBarPadding.Value).ToString();
+        TxtBarCorner.Text = ((int)SldBarCorner.Value).ToString();
+        TxtMaxSize.Text = ((int)SldMaxSize.Value).ToString();
+        TxtRadius.Text = SldRadius.Value.ToString("0.0") + "×";
+        TxtDuration.Text = ((int)SldDuration.Value) + " ms";
+        TxtLift.Text = ((int)SldLift.Value).ToString();
+        TxtWidgetInterval.Text = ((int)SldWidgetInterval.Value) + " ms";
+        TxtTooltipOpacity.Text = ((int)SldTooltipOpacity.Value) + "%";
+        TxtMaxScale.Text = ((int)SldMaxScale.Value) + "%";
+        TxtTrackTau.Text = ((int)SldTrackTau.Value) + " ms";
+        TxtActivateTau.Text = ((int)SldActivateTau.Value) + " ms";
+        TxtDeactivateTau.Text = ((int)SldDeactivateTau.Value) + " ms";
+        TxtLaunchGlowMs.Text = ((int)SldLaunchGlowMs.Value) + " ms";
+    }
+
+    // ------------------------------------------------------------------
+    // Events
+    // ------------------------------------------------------------------
+
+    private void WireEvents()
+    {
+        foreach (var slider in new[] { SldIconSize, SldSpacing, SldMaxSize, SldRadius, SldDuration, SldLift, SldWidgetInterval, SldTooltipOpacity })
+            slider.ValueChanged += (_, _) => { if (!_loading) UpdateSliderLabels(); };
+
+        // Magnification engine controls: live preview on the running dock.
+        foreach (var slider in new[] { SldTrackTau, SldActivateTau, SldDeactivateTau, SldLaunchGlowMs, SldMaxScale })
+        {
+            slider.ValueChanged += (_, _) =>
+            {
+                if (_loading) return;
+                UpdateSliderLabels();
+                ApplyEngineSettings();
+                _vm.RaiseMagnificationPreview();
+            };
+        }
+        CmbCurve.SelectionChanged += (_, _) => { if (!_loading) { ApplyEngineSettings(); _vm.RaiseMagnificationPreview(); } };
+        CmbDisplacement.SelectionChanged += (_, _) => { if (!_loading) { ApplyEngineSettings(); _vm.RaiseMagnificationPreview(); } };
+        foreach (var chk in new[] { ChkScaleBases, ChkScaleReflections, ChkDynamicRelayout, ChkEdgeAnchor, ChkLaunchGlow, ChkDiagnosticMode })
+            chk.Checked += (_, _) => { if (!_loading) { ApplyEngineSettings(); _vm.RaiseMagnificationPreview(); } };
+        foreach (var chk in new[] { ChkScaleBases, ChkScaleReflections, ChkDynamicRelayout, ChkEdgeAnchor, ChkLaunchGlow, ChkDiagnosticMode })
+            chk.Unchecked += (_, _) => { if (!_loading) { ApplyEngineSettings(); _vm.RaiseMagnificationPreview(); } };
+
+        // Adaptive background controls: live preview on the running dock.
+        ChkAdaptiveBar.Checked += (_, _) => { if (!_loading) { ApplyBarSettings(); _vm.RaiseMagnificationPreview(); } };
+        ChkAdaptiveBar.Unchecked += (_, _) => { if (!_loading) { ApplyBarSettings(); _vm.RaiseMagnificationPreview(); } };
+        SldBarPadding.ValueChanged += (_, _) => { if (!_loading) { UpdateSliderLabels(); ApplyBarSettings(); _vm.RaiseMagnificationPreview(); } };
+        CmbBarHeightMode.SelectionChanged += (_, _) => { if (!_loading) { ApplyBarSettings(); _vm.RaiseMagnificationPreview(); } };
+        ChkBarCornerOverride.Checked += (_, _) => { if (!_loading) { SldBarCorner.IsEnabled = true; ApplyBarSettings(); _vm.RaiseMagnificationPreview(); } };
+        ChkBarCornerOverride.Unchecked += (_, _) => { if (!_loading) { SldBarCorner.IsEnabled = false; ApplyBarSettings(); _vm.RaiseMagnificationPreview(); } };
+        SldBarCorner.ValueChanged += (_, _) => { if (!_loading) { UpdateSliderLabels(); ApplyBarSettings(); _vm.RaiseMagnificationPreview(); } };
+
+        BtnResetMag.Click += (_, _) => ResetMagnificationDefaults();
+
+        BtnApply.Click += (_, _) => Apply();
+        BtnOk.Click += (_, _) => { Apply(); Close(); };
+        BtnCancel.Click += (_, _) => RestoreSnapshot();
+
+        BtnExport.Click += (_, _) => Export();
+        BtnImport.Click += (_, _) => Import();
+        BtnReset.Click += (_, _) => ResetSettings();
+        BtnClearIconCache.Click += BtnClearIconCache_Click;
+    }
+
+    /// <summary>
+    /// Opens a small dialog to edit the tooltip font color (hex, e.g. #F2F5F9).
+    /// Interim solution until the full ARGB color picker replaces it.
+    /// </summary>
+    private void BtnTooltipFontColor_Click(object sender, RoutedEventArgs e)
+        => EditColorDialog("Set_TooltipFontColor", TxtTooltipFontColor, BtnTooltipFontColor);
+
+    private void BtnTooltipBgColor_Click(object sender, RoutedEventArgs e)
+        => EditColorDialog("Set_TooltipBgColor", TxtTooltipBgColor, BtnTooltipBgColor);
+
+    /// <summary>
+    /// Opens a small dialog to edit a hex/ARGB color. Accepts #RGB, #RRGGBB and
+    /// #AARRGGBB; pure black (#000000 / #FF000000) is a valid opaque color and
+    /// is never treated as "no color".
+    /// </summary>
+    private void EditColorDialog(string labelKey, TextBox target, Button swatch)
+    {
+        var dialog = new InputDialog(L.Current.Get(labelKey), target.Text)
+        {
+            Owner = this
+        };
+        if (dialog.ShowDialog() == true)
+        {
+            string text = dialog.ResultText.Trim();
+            try
+            {
+                var color = (Color)ColorConverter.ConvertFromString(text);
+                target.Text = text;
+                swatch.Background = new SolidColorBrush(color);
+            }
+            catch
+            {
+                // Invalid color: keep the previous value.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Regenerates the icon cache (spec §9): deletes every cached bitmap so all
+    /// dock icons are re-extracted at the highest available resolution on the
+    /// next rebuild, without removing or re-adding the items.
+    /// </summary>
+    private void BtnClearIconCache_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.IconService.ClearCache();
+        // Rebuild the dock so the icons are re-extracted immediately.
+        _vm.RaiseSettingsChanged();
+        Logger.Info("Icon cache cleared; icons will be re-extracted.");
+    }
+
+    /// <summary>Copies the engine controls into the live settings object.</summary>
+    private void ApplyEngineSettings()
+    {
+        var s = _vm.Settings;
+        s.MagnificationRadiusItems = SldRadius.Value;
+        if (CmbCurve.SelectedItem is ComboBoxItem ci && ci.Tag is MagnificationCurve curve)
+            s.MagnificationCurve = curve;
+        s.MagnificationMaxScale = SldMaxScale.Value / 100.0;
+        if (CmbDisplacement.SelectedItem is ComboBoxItem di && di.Tag is DisplacementLimit dl)
+            s.HorizontalDisplacementLimit = dl;
+        s.TrackTauMs = SldTrackTau.Value;
+        s.ActivateTauMs = SldActivateTau.Value;
+        s.DeactivateTauMs = SldDeactivateTau.Value;
+        s.ScaleBases = ChkScaleBases.IsChecked == true;
+        s.ScaleReflections = ChkScaleReflections.IsChecked == true;
+        s.DynamicRelayout = ChkDynamicRelayout.IsChecked == true;
+        s.EdgeAnchoredGrowth = ChkEdgeAnchor.IsChecked == true;
+        s.LaunchGlowEnabled = ChkLaunchGlow.IsChecked == true;
+        s.LaunchGlowMs = (int)SldLaunchGlowMs.Value;
+        s.DiagnosticMode = ChkDiagnosticMode.IsChecked == true;
+    }
+
+    /// <summary>Copies the adaptive-background controls into the live settings object.</summary>
+    private void ApplyBarSettings()
+    {
+        var s = _vm.Settings;
+        s.AdaptiveBarEnabled = ChkAdaptiveBar.IsChecked == true;
+        s.BarPadding = SldBarPadding.Value;
+        if (CmbBarHeightMode.SelectedItem is ComboBoxItem hi && hi.Tag is BarHeightMode mode)
+            s.BarHeightMode = mode;
+        s.BarCornerRadiusOverride = ChkBarCornerOverride.IsChecked == true ? SldBarCorner.Value : (double?)null;
+    }
+
+    private void ResetMagnificationDefaults()
+    {
+        var s = _vm.Settings;
+        s.MagnificationRadiusItems = 1.7;
+        s.MagnificationMaxScale = 1.55;
+        s.HorizontalDisplacementLimit = DisplacementLimit.Balanced;
+        s.MagnificationCurve = MagnificationCurve.RaisedCosine;
+        s.TrackTauMs = 30;
+        s.ActivateTauMs = 50;
+        s.DeactivateTauMs = 75;
+        s.ScaleBases = true;
+        s.ScaleReflections = true;
+        s.DynamicRelayout = true;
+        s.EdgeAnchoredGrowth = true;
+        s.LaunchGlowEnabled = true;
+        s.LaunchGlowMs = 700;
+
+        SldRadius.Value = 1.7;
+        SelectByTag(CmbCurve, s.MagnificationCurve);
+        SldMaxScale.Value = 155;
+        SelectByTag(CmbDisplacement, s.HorizontalDisplacementLimit);
+        SldTrackTau.Value = 30;
+        SldActivateTau.Value = 50;
+        SldDeactivateTau.Value = 75;
+        ChkScaleBases.IsChecked = true;
+        ChkScaleReflections.IsChecked = true;
+        ChkDynamicRelayout.IsChecked = true;
+        ChkEdgeAnchor.IsChecked = true;
+        ChkLaunchGlow.IsChecked = true;
+        SldLaunchGlowMs.Value = 700;
+
+        UpdateSliderLabels();
+        _vm.RaiseMagnificationPreview();
+    }
+
+    private void Apply()
+    {
+        var s = _vm.Settings;
+
+        s.Language = CmbLanguage.SelectedItem is ComboBoxItem li ? li.Tag?.ToString() ?? "" : "";
+        s.UiTheme = CmbUiTheme.SelectedItem is ComboBoxItem ui ? ui.Tag?.ToString() ?? "auto" : "auto";
+        s.AutoStart = ChkAutoStart.IsChecked == true;
+
+        s.IconSize = SldIconSize.Value;
+        s.IconSpacing = SldSpacing.Value;
+        ApplyBarSettings();
+
+        s.MagnificationEnabled = ChkMagnification.IsChecked == true;
+        s.MaxIconSize = SldMaxSize.Value;
+        s.AnimationDurationMs = SldDuration.Value;
+        s.LiftAmount = SldLift.Value;
+        ApplyEngineSettings();
+
+        if (CmbEdge.SelectedItem is ComboBoxItem ei && ei.Tag is DockEdge edge) s.Edge = edge;
+        if (CmbAlignment.SelectedItem is ComboBoxItem ai && ai.Tag is DockAlignment align) s.Alignment = align;
+        if (CmbMonitor.SelectedItem is ComboBoxItem mi) s.MonitorName = mi.Tag?.ToString() ?? "";
+        if (int.TryParse(TxtDistance.Text, out int distance)) s.EdgeDistance = Math.Max(0, distance);
+        if (int.TryParse(TxtOffset.Text, out int offset)) s.Offset = offset;
+
+        if (CmbDisplayMode.SelectedItem is ComboBoxItem di && di.Tag is DisplayMode mode) s.DisplayMode = mode;
+        s.LiftAboveTopmost = ChkLiftAboveTopmost.IsChecked == true;
+        if (CmbDefaultClick.SelectedItem is ComboBoxItem ci && ci.Tag is ClickBehavior click) s.DefaultClickBehavior = click;
+        s.ShowRunningIndicator = ChkRunningIndicator.IsChecked == true;
+        s.ShowOpenNonDockedApps = ChkShowNonDocked.IsChecked == true;
+        s.HideOnFullscreen = ChkHideFullscreen.IsChecked == true;
+        s.AnimateAutoHide = ChkAnimateAutoHide.IsChecked == true;
+        s.TooltipsEnabled = ChkTooltips.IsChecked == true;
+        if (int.TryParse(TxtTooltipDelay.Text, out int tipDelay)) s.TooltipDelayMs = Math.Max(0, tipDelay);
+        s.TooltipOpacity = Math.Clamp(SldTooltipOpacity.Value / 100.0, 0.2, 1.0);
+        if (double.TryParse(TxtTooltipFontSize.Text, out double tipFontSize))
+            s.TooltipFontSize = Math.Clamp(tipFontSize, 8, 24);
+        if (!string.IsNullOrWhiteSpace(TxtTooltipFontColor.Text))
+        {
+            try { s.TooltipFontColor = ((Color)ColorConverter.ConvertFromString(TxtTooltipFontColor.Text.Trim())).ToString(); }
+            catch { /* keep previous color */ }
+        }
+        if (!string.IsNullOrWhiteSpace(TxtTooltipBgColor.Text))
+        {
+            try { s.TooltipBackgroundColor = ((Color)ColorConverter.ConvertFromString(TxtTooltipBgColor.Text.Trim())).ToString(); }
+            catch { /* keep previous color */ }
+        }
+        s.ShowShortcutArrows = ChkShortcutArrows.IsChecked == true;
+        if (int.TryParse(TxtShowDelay.Text, out int showDelay)) s.AutoHideShowDelayMs = Math.Max(0, showDelay);
+        if (int.TryParse(TxtHideDelay.Text, out int hideDelay)) s.AutoHideHideDelayMs = Math.Max(0, hideDelay);
+        if (int.TryParse(TxtActivationZone.Text, out int zone)) s.AutoHideActivationZone = Math.Max(0, zone);
+
+        s.WidgetUpdateIntervalMs = (int)SldWidgetInterval.Value;
+
+        // Language switch takes effect immediately.
+        _vm.Loc.SetLanguage(s.Language);
+
+        // Autostart registry entry.
+        ApplyAutoStart(s.AutoStart);
+
+        _vm.Save();
+        _vm.RaiseSettingsChanged();
+        _settingsSnapshot = JsonSerializer.Serialize(s); // cancel no longer reverts
+    }
+
+    private void RestoreSnapshot()
+    {
+        try
+        {
+            var restored = JsonSerializer.Deserialize<AppSettings>(_settingsSnapshot);
+            if (restored != null)
+            {
+                _vm.Config.Settings = restored;
+                _vm.Loc.SetLanguage(restored.Language);
+                _vm.RaiseSettingsChanged();
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Error("Settings restore failed", ex);
+        }
+        Close();
+    }
+
+    private static void ApplyAutoStart(bool enabled)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
+            if (key == null) return;
+
+            if (enabled)
+            {
+                string exePath = Environment.ProcessPath ?? string.Empty;
+                if (!string.IsNullOrEmpty(exePath))
+                    key.SetValue("DancingDock", $"\"{exePath}\"");
+            }
+            else
+            {
+                key.DeleteValue("DancingDock", throwOnMissingValue: false);
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Error("Autostart change failed", ex);
+        }
+    }
+
+    private void Export()
+    {
+        var dlg = new SaveFileDialog
+        {
+            Title = L.Current.Get("Set_Export"),
+            Filter = "DancingDock configuration (*.json)|*.json",
+            FileName = "DancingDock-config.json"
+        };
+        if (dlg.ShowDialog(this) == true)
+        {
+            try
+            {
+                _vm.ExportConfiguration(dlg.FileName);
+                MessageBox.Show(this, L.Current.Get("Msg_ConfigExported"), L.Current.Get("AppName"));
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, L.Current.Get("AppName"), MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+    }
+
+    private void Import()
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = L.Current.Get("Set_Import"),
+            Filter = "DancingDock configuration (*.json)|*.json|All files (*.*)|*.*"
+        };
+        if (dlg.ShowDialog(this) == true)
+        {
+            try
+            {
+                _vm.ImportConfiguration(dlg.FileName);
+                _vm.RaiseSettingsChanged();
+                MessageBox.Show(this, L.Current.Get("Msg_ConfigImported"), L.Current.Get("AppName"));
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, L.Current.Get("AppName"), MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+    }
+
+    private void ResetSettings()
+    {
+        if (MessageBox.Show(this, L.Current.Get("Confirm_ResetSettings"), L.Current.Get("AppName"),
+                MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            return;
+
+        _vm.Config.Settings = new AppSettings();
+        _vm.Save();
+        _vm.RaiseSettingsChanged();
+        Close();
+    }
+}

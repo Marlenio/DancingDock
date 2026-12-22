@@ -1,0 +1,9 @@
+# Build intermediates and release output are regenerable; keep the repo source-only.
+bin/
+obj/
+publish/
+
+# IDE / user files
+.vs/
+*.user
+*.suo
