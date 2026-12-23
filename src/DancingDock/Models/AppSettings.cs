@@ -11,6 +11,15 @@ public class AppSettings
     public double IconSpacing { get; set; } = 10;
     public bool ShowLabels { get; set; } = false;
 
+    // Geometric shape of the dock background (independent from the colour theme).
+    /// <summary>
+    /// The background shape. Defaults to <see cref="DockShape.Classic"/> so
+    /// configurations saved before the shape feature keep their exact look (§8).
+    /// </summary>
+    public DockShape ActiveShape { get; set; } = DockShape.Classic;
+    /// <summary>Per-shape tunable parameters (corner radius, shelf depth, ...).</summary>
+    public DockShapeSettings ShapeParams { get; set; } = new();
+
     // Background bar (adaptive rendering)
     /// <summary>
     /// When on, the theme background bar is re-computed every frame from the

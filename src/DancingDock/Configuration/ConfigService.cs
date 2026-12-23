@@ -124,6 +124,13 @@ public class ConfigService
         config.Settings ??= new AppSettings();
         config.Items ??= new List<DockItem>();
         config.CustomThemes ??= new List<DockTheme>();
+
+        // Shapes that were removed (e.g. "Soft Curve" = 6) leave a gap in the
+        // enum. A configuration saved with one of them would deserialize to an
+        // undefined value, so normalise it back to the default shape.
+        if (!Enum.IsDefined(config.Settings.ActiveShape))
+            config.Settings.ActiveShape = DockShape.Classic;
+
         return config;
     }
 

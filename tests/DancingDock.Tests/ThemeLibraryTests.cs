@@ -13,7 +13,7 @@ public class ThemeLibraryTests
     public void BuiltInThemes_ContainsAllBuiltInThemes()
     {
         var themes = ThemeLibrary.GetBuiltInThemes();
-        Assert.Equal(7, themes.Count);
+        Assert.Equal(6, themes.Count);
     }
 
     [Theory]
@@ -21,7 +21,6 @@ public class ThemeLibraryTests
     [InlineData("Frosted Glass")]
     [InlineData("Dark Glass")]
     [InlineData("Minimal")]
-    [InlineData("Neon")]
     [InlineData("Aero Glass")]
     [InlineData("Royal Glass")]
     public void BuiltInThemes_HasExpectedNames(string name)
@@ -31,17 +30,28 @@ public class ThemeLibraryTests
     }
 
     [Fact]
+    public void BuiltInThemes_NeonRemoved()
+    {
+        // The Neon theme was removed at the user's request: it must no longer be
+        // offered, and asking for it falls back to the first built-in theme.
+        var themes = ThemeLibrary.GetBuiltInThemes();
+        Assert.DoesNotContain(themes, t => t.Name == "Neon");
+        var fallback = ThemeLibrary.GetTheme("Neon", Array.Empty<DockTheme>());
+        Assert.Equal(themes[0].Name, fallback.Name);
+    }
+
+    [Fact]
     public void GetTheme_ByName_ReturnsThatTheme()
     {
-        var theme = ThemeLibrary.GetTheme("Neon", Array.Empty<DockTheme>());
-        Assert.Equal("Neon", theme.Name);
+        var theme = ThemeLibrary.GetTheme("Dark Glass", Array.Empty<DockTheme>());
+        Assert.Equal("Dark Glass", theme.Name);
     }
 
     [Fact]
     public void GetTheme_CaseInsensitive()
     {
-        var theme = ThemeLibrary.GetTheme("neon", Array.Empty<DockTheme>());
-        Assert.Equal("Neon", theme.Name);
+        var theme = ThemeLibrary.GetTheme("dark glass", Array.Empty<DockTheme>());
+        Assert.Equal("Dark Glass", theme.Name);
     }
 
     [Fact]
@@ -55,8 +65,8 @@ public class ThemeLibraryTests
     [Fact]
     public void GetTheme_CustomTheme_TakesPrecedence()
     {
-        var custom = new DockTheme { Name = "Neon", BarColor = "#123456" };
-        var theme = ThemeLibrary.GetTheme("Neon", new[] { custom });
+        var custom = new DockTheme { Name = "MyCustom", BarColor = "#123456" };
+        var theme = ThemeLibrary.GetTheme("MyCustom", new[] { custom });
         Assert.Equal("#123456", theme.BarColor);
     }
 

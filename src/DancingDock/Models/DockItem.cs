@@ -90,7 +90,8 @@ public enum WidgetKind
     ClockAnalog,
     RecycleBin,
     Network,
-    Disk
+    Disk,
+    Gpu
 }
 
 /// <summary>
@@ -242,6 +243,18 @@ public class DockItem : INotifyPropertyChanged
         set { _widgetDisk = value; OnPropertyChanged(); }
     }
     private string _widgetDisk = string.Empty;
+
+    /// <summary>
+    /// Only for the GPU widget. The graphics adapter the widget monitors (its
+    /// WMI adapter name). Empty = the first GPU. Set from the widget's
+    /// right-click GPU menu when several adapters are present.
+    /// </summary>
+    public string WidgetGpu
+    {
+        get => _widgetGpu;
+        set { _widgetGpu = value; OnPropertyChanged(); }
+    }
+    private string _widgetGpu = string.Empty;
 
     /// <summary>
     /// Only for Kind == Widget. External application launched when the widget is

@@ -12,7 +12,6 @@ public static class ThemeLibrary
     public const string FrostedGlass = "Frosted Glass";
     public const string DarkGlass = "Dark Glass";
     public const string Minimal = "Minimal";
-    public const string Neon = "Neon";
     public const string AeroGlass = "Aero Glass";
     public const string RoyalGlass = "Royal Glass";
 
@@ -119,32 +118,6 @@ public static class ThemeLibrary
             BarVisible = false,
             LabelsVisible = false,
             GlowColor = "#33000000"
-        },
-        new DockTheme
-        {
-            Name = Neon,
-            DisplayName = "Neon",
-            IsBuiltIn = true,
-            PedestalVisible = true,
-            PedestalOpacity = 0.12,
-            PedestalColorTop = "#1800FFFF",
-            PedestalColorBottom = "#18FF00FF",
-            PedestalCornerRadius = 16,
-            PedestalPadding = 7,
-            BorderColor = "#C000FFFF",
-            BorderThickness = 1.4,
-            ShadowIntensity = 0.4,
-            ShadowBlur = 16,
-            ShadowColor = "#FF220044",
-            ReflectionEnabled = true,
-            ReflectionHeightRatio = 0.4,
-            ReflectionOpacity = 0.4,
-            IndicatorColor = "#FF00FFCC",
-            IndicatorIntensity = 1.0,
-            IndicatorSize = 7,
-            BarVisible = false,
-            LabelsVisible = false,
-            GlowColor = "#AA00FFFF"
         },
         // Light periwinkle glass bar inspired by the Windows 7-style dock in the
         // reference recording: translucent lavender-blue band, gold run dots.

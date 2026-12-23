@@ -16,6 +16,9 @@ public class AutoHideMouseService : IDisposable
     /// <summary>Raised on every mouse move with the cursor position (physical pixels).</summary>
     public event Action<NativeMethods.POINT>? CursorMoved;
 
+    /// <summary>Raised on every mouse button press (left/right/middle) with the cursor position.</summary>
+    public event Action<NativeMethods.POINT>? MouseClicked;
+
     public AutoHideMouseService()
     {
         _proc = HookCallback;
@@ -28,16 +31,24 @@ public class AutoHideMouseService : IDisposable
 
     private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode >= NativeMethods.HC_ACTION && wParam == (IntPtr)NativeMethods.WM_MOUSEMOVE)
+        if (nCode >= NativeMethods.HC_ACTION)
         {
-            try
+            bool isMove = wParam == (IntPtr)NativeMethods.WM_MOUSEMOVE;
+            bool isPress = wParam == (IntPtr)NativeMethods.WM_LBUTTONDOWN
+                || wParam == (IntPtr)NativeMethods.WM_RBUTTONDOWN
+                || wParam == (IntPtr)NativeMethods.WM_MBUTTONDOWN;
+            if (isMove || isPress)
             {
-                var info = Marshal.PtrToStructure<NativeMethods.MSLLHOOKSTRUCT>(lParam);
-                CursorMoved?.Invoke(info.pt);
-            }
-            catch
-            {
-                // Never let hook exceptions propagate.
+                try
+                {
+                    var info = Marshal.PtrToStructure<NativeMethods.MSLLHOOKSTRUCT>(lParam);
+                    if (isMove) CursorMoved?.Invoke(info.pt);
+                    else MouseClicked?.Invoke(info.pt);
+                }
+                catch
+                {
+                    // Never let hook exceptions propagate.
+                }
             }
         }
         return NativeMethods.CallNextHookEx(_hookId, nCode, wParam, lParam);

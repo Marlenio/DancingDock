@@ -55,7 +55,7 @@ public class ConfigServiceTests : IDisposable
 
         var config = new AppConfig();
         config.Settings.IconSize = 64;
-        config.Settings.ActiveTheme = "Neon";
+        config.Settings.ActiveTheme = "Dark Glass";
         config.Items.Add(new DockItem { Name = "Notepad", Target = @"C:\Windows\System32\notepad.exe" });
         config.Items.Add(new DockItem { Name = "Sep", Kind = DockItemType.Separator });
 
@@ -66,7 +66,7 @@ public class ConfigServiceTests : IDisposable
 
         var loaded = service.Load();
         Assert.Equal(64, loaded.Settings.IconSize);
-        Assert.Equal("Neon", loaded.Settings.ActiveTheme);
+        Assert.Equal("Dark Glass", loaded.Settings.ActiveTheme);
         Assert.Equal(2, loaded.Items.Count);
         Assert.Equal("Notepad", loaded.Items[0].Name);
         Assert.Equal(DockItemType.Separator, loaded.Items[1].Kind);

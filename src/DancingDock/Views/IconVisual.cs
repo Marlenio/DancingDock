@@ -57,6 +57,22 @@ public class IconVisual : Grid
     public bool ScaleReflections { get; set; } = true;
 
     /// <summary>
+    /// Shape-level reflection intensity multiplier (0..1, spec "Forme
+    /// geometriche" §6). 1 = the theme's own reflection opacity.
+    /// </summary>
+    public double ReflectionIntensity { get; set; } = 1.0;
+
+    /// <summary>Applies the shape reflection-intensity multiplier to the mirror.</summary>
+    public void ApplyReflectionIntensity(double multiplier)
+    {
+        ReflectionIntensity = Math.Clamp(multiplier, 0, 1);
+        if (_reflectionImage != null)
+            _reflectionImage.Opacity = Theme.ReflectionEnabled
+                ? Theme.ReflectionOpacity * ReflectionIntensity
+                : 0;
+    }
+
+    /// <summary>
     /// Unit direction of the hover lift, in element-local coordinates. The dock
     /// sets it per edge so the icon lifts away from the screen edge.
     /// </summary>
@@ -83,10 +99,11 @@ public class IconVisual : Grid
         double reflectionHeight = theme.ReflectionEnabled
             ? Math.Max(0, baseSize * theme.ReflectionHeightRatio)
             : 0;
+        double reflectionGap = theme.ReflectionEnabled ? Math.Max(0, theme.ReflectionGap) : 0;
         double labelHeight = theme.LabelsVisible ? theme.LabelFontSize + 6 : 0;
 
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // pedestal
-        RowDefinitions.Add(new RowDefinition { Height = new GridLength(reflectionHeight) });
+        RowDefinitions.Add(new RowDefinition { Height = new GridLength(reflectionHeight + reflectionGap) });
         RowDefinitions.Add(new RowDefinition { Height = new GridLength(labelHeight) });
 
         // ----- Pedestal (3D glass support) -----
@@ -129,7 +146,7 @@ public class IconVisual : Grid
         };
         UpdateHaloBrush(theme);
 
-        var iconGrid = new Grid { Width = baseSize, Height = baseSize };
+        var iconGrid = new Grid { Width = baseSize, Height = baseSize, HorizontalAlignment = HorizontalAlignment.Center };
         iconGrid.Children.Add(_halo);
         iconGrid.Children.Add(_pedestal);
         iconGrid.Children.Add(_glowBorder);
@@ -175,15 +192,28 @@ public class IconVisual : Grid
             _reflectionImage = new Image
             {
                 Source = icon,
-                Stretch = Stretch.Uniform,
-                Margin = new Thickness(theme.PedestalPadding, 0, theme.PedestalPadding, 0),
-                Opacity = theme.ReflectionOpacity,
+                // Fill (not Uniform): the reflection is a squashed mirror spanning
+                // the full element width — the same geometry as the widget
+                // reflection — so icons and widgets reflect at the same size.
+                Stretch = Stretch.Fill,
+                // Pin the width to baseSize and center it. The icon BitmapSource is
+                // extracted at 2x (or a 256px factory minimum) with no DPI set, so its
+                // natural width in DIP is far larger than baseSize; without an explicit
+                // width the reflection would stretch to that natural width and render
+                // wider than the icon. The widget reflection draws explicit centered
+                // slices, so this keeps icons and widgets geometrically consistent.
+                Width = baseSize,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, reflectionGap, 0, 0),
+                Opacity = theme.ReflectionOpacity * ReflectionIntensity,
                 IsHitTestVisible = false
             };
             RenderOptions.SetBitmapScalingMode(_reflectionImage, BitmapScalingMode.HighQuality);
 
-            // Mirror transform + progressive opacity mask.
-            _reflectionImage.LayoutTransform = new ScaleTransform(1, -1, 0.5, 0.5);
+            // Mirror transform + progressive opacity mask. The optional horizontal
+            // scale widens the reflection beyond the icon (theme ReflectionWidthScale);
+            // at 1.0 it is the identity, so the default look is unchanged.
+            _reflectionImage.LayoutTransform = CreateReflectionTransform(theme);
             _reflectionImage.RenderTransform = _reflectionCounter;
             var mask = new LinearGradientBrush
             {
@@ -225,8 +255,27 @@ public class IconVisual : Grid
         }
 
         Width = baseSize;
-        Height = baseSize + reflectionHeight + labelHeight;
+        Height = baseSize + reflectionHeight + reflectionGap + labelHeight;
         ClipToBounds = false;
+    }
+
+    /// <summary>
+    /// Layout transform for the reflection image: vertical mirror plus the
+    /// optional horizontal widening (theme <c>ReflectionWidthScale</c>). Both
+    /// scales share the same centre, so widening stays symmetric around the
+    /// reflection's own axis.
+    /// </summary>
+    private static Transform CreateReflectionTransform(DockTheme theme)
+    {
+        double widthScale = Math.Max(0.1, theme.ReflectionWidthScale);
+        return new TransformGroup
+        {
+            Children =
+            {
+                new ScaleTransform(1, -1, 0.5, 0.5),
+                new ScaleTransform(widthScale, 1, 0.5, 0.5)
+            }
+        };
     }
 
     private static Effect? CreateShadow(DockTheme theme)
@@ -288,8 +337,21 @@ public class IconVisual : Grid
 
         if (_reflectionImage != null)
         {
-            _reflectionImage.Opacity = theme.ReflectionEnabled ? theme.ReflectionOpacity : 0;
+            _reflectionImage.Opacity = theme.ReflectionEnabled
+                ? theme.ReflectionOpacity * ReflectionIntensity
+                : 0;
             _reflectionImage.Source = icon;
+
+            // Keep the reflection band (gap + height), its top margin and the
+            // optional width scaling in sync with the new theme.
+            double reflectionHeight = theme.ReflectionEnabled
+                ? Math.Max(0, BaseSize * theme.ReflectionHeightRatio)
+                : 0;
+            double reflectionGap = theme.ReflectionEnabled ? Math.Max(0, theme.ReflectionGap) : 0;
+            RowDefinitions[1].Height = new GridLength(reflectionHeight + reflectionGap);
+            _reflectionImage.Margin = new Thickness(0, reflectionGap, 0, 0);
+            _reflectionImage.LayoutTransform = CreateReflectionTransform(theme);
+            Height = BaseSize + reflectionHeight + reflectionGap + (theme.LabelsVisible ? theme.LabelFontSize + 6 : 0);
         }
 
         if (_label != null)

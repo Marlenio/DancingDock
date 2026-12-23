@@ -58,6 +58,7 @@ public partial class SettingsWindow : Window
         TxtAutoStartNote.Text = loc.Get("Set_AutoStartNote");
 
         LblTheme.Text = loc.Get("Set_Themes");
+        LblShape.Text = loc.Get("Set_Shape");
         LblIconSize.Text = loc.Get("Set_IconSize");
         LblSpacing.Text = loc.Get("Set_IconSpacing");
 
@@ -67,6 +68,11 @@ public partial class SettingsWindow : Window
         LblBarHeightMode.Text = loc.Get("Set_BarHeightMode");
         ChkBarCornerOverride.Content = loc.Get("Set_BarCornerOverride");
         LblBarCorner.Text = loc.Get("Set_BarCorner");
+
+        LblReflectionSection.Text = loc.Get("Set_ReflectionSection");
+        ChkReflectionEnabled.Content = loc.Get("Set_ReflectionEnabled");
+        LblReflectionGap.Text = loc.Get("Set_ReflectionGap");
+        LblReflectionWidth.Text = loc.Get("Set_ReflectionWidth");
 
         ChkMagnification.Content = loc.Get("Set_Magnification");
         LblMaxSize.Text = loc.Get("Set_MaxIconSize");
@@ -160,7 +166,6 @@ public partial class SettingsWindow : Window
                 GroupName = "Themes",
                 IsChecked = theme.Name == s.ActiveTheme,
                 Margin = new Thickness(0, 3, 0, 3),
-                Foreground = new SolidColorBrush(Color.FromRgb(0xD8, 0xDE, 0xE6)),
                 Tag = theme.Name
             };
             radio.Checked += (_, _) =>
@@ -170,6 +175,10 @@ public partial class SettingsWindow : Window
             };
             ThemePanel.Children.Add(radio);
         }
+
+        // Geometric shape gallery (independent from the colour theme).
+        BuildShapeGallery();
+        BuildShapeParamPanel();
 
         SldIconSize.Value = Clamp(s.IconSize, SldIconSize);
         SldSpacing.Value = Clamp(s.IconSpacing, SldSpacing);
@@ -192,6 +201,16 @@ public partial class SettingsWindow : Window
         SldBarCorner.Value = s.BarCornerRadiusOverride.HasValue
             ? Clamp(s.BarCornerRadiusOverride.Value, SldBarCorner)
             : 0;
+
+        // Reflection (theme-level): gap and width apply to icons and widgets alike.
+        var activeTheme = _vm.ActiveTheme;
+        ChkReflectionEnabled.IsChecked = activeTheme.ReflectionEnabled;
+        SldReflectionGap.IsEnabled = activeTheme.ReflectionEnabled;
+        SldReflectionWidth.IsEnabled = activeTheme.ReflectionEnabled;
+        SldReflectionGap.Value = Clamp(activeTheme.ReflectionGap, SldReflectionGap);
+        SldReflectionWidth.Value = Clamp(activeTheme.ReflectionWidthScale * 100, SldReflectionWidth);
+        TxtReflectionGap.Text = ((int)SldReflectionGap.Value).ToString();
+        TxtReflectionWidth.Text = ((int)SldReflectionWidth.Value) + "%";
 
         ChkMagnification.IsChecked = s.MagnificationEnabled;
         SldMaxSize.Value = Clamp(s.MaxIconSize, SldMaxSize);
@@ -327,6 +346,8 @@ public partial class SettingsWindow : Window
         TxtDistance.Text = ((int)SldDistance.Value).ToString();
         TxtBarPadding.Text = ((int)SldBarPadding.Value).ToString();
         TxtBarCorner.Text = ((int)SldBarCorner.Value).ToString();
+        TxtReflectionGap.Text = ((int)SldReflectionGap.Value).ToString();
+        TxtReflectionWidth.Text = ((int)SldReflectionWidth.Value) + "%";
         TxtMaxSize.Text = ((int)SldMaxSize.Value).ToString();
         TxtRadius.Text = SldRadius.Value.ToString("0.0") + "×";
         TxtDuration.Text = ((int)SldDuration.Value) + " ms";
@@ -388,6 +409,12 @@ public partial class SettingsWindow : Window
         ChkBarCornerOverride.Checked += (_, _) => { if (!_loading) { SldBarCorner.IsEnabled = true; ApplyBarSettings(); _vm.RaiseMagnificationPreview(); } };
         ChkBarCornerOverride.Unchecked += (_, _) => { if (!_loading) { SldBarCorner.IsEnabled = false; ApplyBarSettings(); _vm.RaiseMagnificationPreview(); } };
         SldBarCorner.ValueChanged += (_, _) => { if (!_loading) { UpdateSliderLabels(); ApplyBarSettings(); _vm.RaiseMagnificationPreview(); } };
+
+        // Reflection sliders: live preview on the running dock (icons + widgets).
+        SldReflectionGap.ValueChanged += (_, _) => { if (!_loading) { UpdateSliderLabels(); ApplyReflectionSettings(); } };
+        SldReflectionWidth.ValueChanged += (_, _) => { if (!_loading) { UpdateSliderLabels(); ApplyReflectionSettings(); } };
+        ChkReflectionEnabled.Checked += (_, _) => { if (!_loading) { SldReflectionGap.IsEnabled = true; SldReflectionWidth.IsEnabled = true; ApplyReflectionSettings(); } };
+        ChkReflectionEnabled.Unchecked += (_, _) => { if (!_loading) { SldReflectionGap.IsEnabled = false; SldReflectionWidth.IsEnabled = false; ApplyReflectionSettings(); } };
 
         BtnResetMag.Click += (_, _) => ResetMagnificationDefaults();
 
@@ -482,6 +509,176 @@ public partial class SettingsWindow : Window
         if (CmbBarHeightMode.SelectedItem is ComboBoxItem hi && hi.Tag is BarHeightMode mode)
             s.BarHeightMode = mode;
         s.BarCornerRadiusOverride = ChkBarCornerOverride.IsChecked == true ? SldBarCorner.Value : (double?)null;
+    }
+
+    // ------------------------------------------------------------------
+    // Geometric shape gallery (independent from the colour theme)
+    // ------------------------------------------------------------------
+
+    private readonly List<(DockShape Shape, Border Frame)> _shapeFrames = new();
+
+    /// <summary>
+    /// Builds the gallery of shape previews. Each card shows a live mini
+    /// rendering produced by the same geometry builder the dock uses, so the
+    /// gallery always matches the real look.
+    /// </summary>
+    private void BuildShapeGallery()
+    {
+        ShapeGallery.Children.Clear();
+        _shapeFrames.Clear();
+        var loc = L.Current;
+        var theme = _vm.ActiveTheme;
+
+        foreach (DockShape shape in Enum.GetValues<DockShape>())
+        {
+            var preview = CreateShapePreview(shape, theme);
+            var label = new TextBlock
+            {
+                Text = loc.Get(DockShapeSettings.LocalizationKey(shape)),
+                FontSize = 11,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 3, 0, 0),
+            };
+
+            var frame = new Border
+            {
+                BorderThickness = new Thickness(1.5),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(6),
+                Margin = new Thickness(0, 0, 8, 8),
+                Background = SystemColors.ControlBrush,
+                Child = new StackPanel { Children = { preview, label } },
+            };
+
+            var captured = shape;
+            frame.MouseLeftButtonUp += (_, _) => SelectShape(captured);
+
+            _shapeFrames.Add((shape, frame));
+            ShapeGallery.Children.Add(frame);
+        }
+
+        HighlightSelectedShape();
+    }
+
+    private void HighlightSelectedShape()
+    {
+        foreach (var (shape, frame) in _shapeFrames)
+        {
+            bool selected = shape == _vm.Settings.ActiveShape;
+            frame.BorderBrush = selected
+                ? SystemColors.HighlightBrush
+                : SystemColors.ControlDarkBrush;
+        }
+    }
+
+    /// <summary>
+    /// A small live preview of the shape, drawn with the dock's own geometry
+    /// builder (spec §7: gallery of previews of the available shapes).
+    /// </summary>
+    private ShapeSurface CreateShapePreview(DockShape shape, DockTheme theme)
+    {
+        var surface = new ShapeSurface { Width = 72, Height = 34 };
+        var spans = new List<(double, double)>
+        {
+            (10, 26), (30, 46), (50, 66),
+        };
+        var drawing = ShapeGeometryBuilder.Build(new ShapeGeometryBuilder.BuildInput
+        {
+            Shape = shape,
+            Params = _vm.Settings.ShapeParams,
+            Rect = new BarGeometryCalculator.BarRect(6, 4, 60, 14),
+            SlotSpans = spans,
+            BandCrossStart = 4,
+            BandCrossEnd = 18,
+            IsHorizontal = true,
+            Theme = theme,
+        });
+        surface.SetDrawing(drawing);
+        return surface;
+    }
+
+    private void SelectShape(DockShape shape)
+    {
+        if (_loading) return;
+        _vm.Settings.ActiveShape = shape;
+        HighlightSelectedShape();
+        BuildShapeParamPanel();
+        // Live preview on the running dock, no restart (spec §7).
+        _vm.RaiseSettingsChanged();
+    }
+
+    /// <summary>
+    /// Rebuilds the parameter sliders, showing only the parameters relevant to
+    /// the selected shape (spec §6). Changes apply live to the running dock.
+    /// </summary>
+    private void BuildShapeParamPanel()
+    {
+        ShapeParamsPanel.Children.Clear();
+        var loc = L.Current;
+        var shape = _vm.Settings.ActiveShape;
+
+        foreach (var def in DockShapeSettings.RelevantParameters(shape))
+        {
+            double value = _vm.Settings.ShapeParams.Get(def.Id);
+            double sliderValue = def.Percent ? value * 100.0 : value;
+            double min = def.Percent ? 0 : def.Min;
+            double max = def.Percent ? 100 : def.Max;
+
+            var valueText = new TextBlock
+            {
+                Width = 48,
+                TextAlignment = TextAlignment.Right,
+                Text = def.Percent ? ((int)sliderValue) + "%" : ((int)sliderValue).ToString(),
+            };
+            DockPanel.SetDock(valueText, Dock.Right);
+            var label = new TextBlock
+            {
+                Text = loc.Get(def.LabelKey),
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0),
+            };
+            var slider = new Slider
+            {
+                Minimum = min,
+                Maximum = max,
+                TickFrequency = def.Percent ? 5 : def.Step,
+                Value = Math.Clamp(sliderValue, min, max),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+
+            string id = def.Id;
+            bool percent = def.Percent;
+            slider.ValueChanged += (_, _) =>
+            {
+                if (_loading) return;
+                valueText.Text = percent ? ((int)slider.Value) + "%" : ((int)slider.Value).ToString();
+                _vm.Settings.ShapeParams.Set(id, percent ? slider.Value / 100.0 : slider.Value);
+                _vm.RaiseSettingsChanged();
+            };
+
+            var panel = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
+            panel.Children.Add(valueText);
+            panel.Children.Add(label);
+            panel.Children.Add(slider);
+            ShapeParamsPanel.Children.Add(panel);
+        }
+    }
+
+    /// <summary>
+    /// Writes the reflection enable toggle and gap/width sliders into the active
+    /// theme and persists them as a custom-theme override (same name wins over the
+    /// built-in), so the running dock picks the values up live for both icons and
+    /// widgets.
+    /// </summary>
+    private void ApplyReflectionSettings()
+    {
+        var theme = _vm.ActiveTheme.Clone();
+        theme.ReflectionEnabled = ChkReflectionEnabled.IsChecked == true;
+        theme.ReflectionGap = SldReflectionGap.Value;
+        theme.ReflectionWidthScale = SldReflectionWidth.Value / 100.0;
+        _vm.SaveCustomTheme(theme);
+        _vm.SetTheme(theme.Name);
     }
 
     private void ResetMagnificationDefaults()

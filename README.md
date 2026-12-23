@@ -25,9 +25,14 @@ with WPF and raw Win32/Shell/DWM interop — no Electron, no web technologies.
   regenerate option, and a shortcut-arrow show/hide toggle.
 - **Hover tooltips** — a dedicated overlay-safe tooltip service with configurable
   delay, opacity, colours and per-widget live info; toggleable from the tray.
-- **7 built-in themes** — Glass 3D, Frosted Glass, Dark Glass, Minimal, Neon,
+- **6 built-in themes** — Glass 3D, Frosted Glass, Dark Glass, Minimal,
   Aero Glass and Royal Glass. Themes are pure data: create, save, export and
   import custom themes.
+- **6 geometric background shapes** — Classic, Capsule, Floating Plate,
+  Individual Pods, Chamfered and Floating Icons. Shapes are independent from
+  the colour theme (any shape × any theme), generated as parametric vector
+  geometry that follows the magnified icons, with per-shape tunable parameters
+  and a live preview gallery in Settings.
 - **Drag & drop** — drag files, folders and URLs from Explorer onto the dock to
   create items; applications, widgets and separators share one reorderable
   collection, so any element can be dragged between any two others.

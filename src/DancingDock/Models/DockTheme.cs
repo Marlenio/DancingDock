@@ -34,6 +34,16 @@ public class DockTheme : INotifyPropertyChanged
     public bool ReflectionEnabled { get; set; } = true;
     public double ReflectionHeightRatio { get; set; } = 0.35;
     public double ReflectionOpacity { get; set; } = 0.35;
+    /// <summary>
+    /// Gap in pixels between the element (icon pedestal / widget) and the top of
+    /// its mirror reflection. 0 = the reflection touches the element.
+    /// </summary>
+    public double ReflectionGap { get; set; } = 0;
+    /// <summary>
+    /// Reflection width relative to the element: 1.0 = same width as the icon,
+    /// values above 1 widen the reflection beyond the icon.
+    /// </summary>
+    public double ReflectionWidthScale { get; set; } = 1.0;
 
     // Running indicator
     public string IndicatorColor { get; set; } = "#FF54D98C";
@@ -56,7 +66,7 @@ public class DockTheme : INotifyPropertyChanged
     public string LabelColor { get; set; } = "#E6FFFFFF";
     public double LabelFontSize { get; set; } = 11;
 
-    // Glow effect color (Neon theme)
+    // Glow effect color (used by the icon glow overlay)
     public string GlowColor { get; set; } = "#6666CCFF";
 
     public event PropertyChangedEventHandler? PropertyChanged;

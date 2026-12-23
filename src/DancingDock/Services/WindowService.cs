@@ -160,6 +160,11 @@ public static class WindowService
             IntPtr fg = NativeMethods.GetForegroundWindow();
             if (fg == IntPtr.Zero) return false;
 
+            // The desktop shell ("Program Manager" / Progman, and the WorkerW
+            // wallpaper host) has no caption and covers the whole screen, but it
+            // is not a fullscreen application — never treat it as one.
+            if (IsShellWindow(fg)) return false;
+
             int style = NativeMethods.GetWindowLong(fg, NativeMethods.GWL_STYLE);
             if ((style & NativeMethods.WS_CAPTION) != 0) return false;
             if ((style & NativeMethods.WS_THICKFRAME) != 0) return false;
@@ -174,6 +179,25 @@ public static class WindowService
             double coverageX = (double)rect.Width / mi.rcMonitor.Width;
             double coverageY = (double)rect.Height / mi.rcMonitor.Height;
             return coverageX >= 0.95 && coverageY >= 0.95;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// True for desktop shell windows (Progman = "Program Manager", WorkerW =
+    /// wallpaper host). These cover the screen but are not applications.
+    /// </summary>
+    private static bool IsShellWindow(IntPtr hWnd)
+    {
+        try
+        {
+            var sb = new System.Text.StringBuilder(64);
+            NativeMethods.GetClassName(hWnd, sb, sb.Capacity);
+            string cls = sb.ToString();
+            return cls == "Progman" || cls == "WorkerW";
         }
         catch
         {

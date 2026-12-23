@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Management;
 using System.Net.NetworkInformation;
 using System.Windows;
 using System.Windows.Media;
@@ -52,6 +53,25 @@ public abstract class WidgetVisual : FrameworkElement
         InvalidateVisual();
     }
 
+    /// <summary>The active dock theme; drives the mirror reflection below the widget.</summary>
+    public DockTheme? Theme { get; private set; }
+
+    /// <summary>
+    /// Shape-level reflection intensity multiplier (0..1, spec "Forme
+    /// geometriche" §6). 1 = the theme's own reflection opacity.
+    /// </summary>
+    public double ReflectionIntensity { get; set; } = 1.0;
+
+    /// <summary>
+    /// Applies the active theme and repaints, so theme changes (reflection gap,
+    /// width, opacity) show immediately — like the icon pedestals do.
+    /// </summary>
+    public void ApplyTheme(DockTheme theme)
+    {
+        Theme = theme;
+        InvalidateVisual();
+    }
+
     /// <summary>Sets the point (relative 0-1) the widget scales around.</summary>
     public void SetScaleOrigin(Point origin) => RenderTransformOrigin = origin;
 
@@ -89,7 +109,7 @@ public abstract class WidgetVisual : FrameworkElement
         {
             Interval = TimeSpan.FromMilliseconds(Math.Max(250, UpdateIntervalMs))
         };
-        _timer.Tick += (_, _) => { Update(); InvalidateVisual(); };
+        _timer.Tick += (_, _) => { Update(); RebuildReflectionBitmap(); InvalidateVisual(); };
         _timer.Start();
         Update();
     }
@@ -116,28 +136,197 @@ public abstract class WidgetVisual : FrameworkElement
     {
         try
         {
-            DrawWidgetBackground(dc);
+            RenderContent(dc);
 
-            // Custom icon modes (spec §12.2): CustomIcon replaces the data drawing
-            // with the user's icon; CustomWithOverlay keeps the data drawing and
-            // stamps the icon in the bottom-right corner.
-            var icon = ResolveCustomIconImage();
-            var mode = Item?.WidgetIconMode ?? WidgetIconMode.Original;
-            if (icon != null && mode == WidgetIconMode.CustomIcon)
-            {
-                DrawCustomIcon(dc, icon);
-            }
-            else
-            {
-                RenderWidget(dc);
-                if (icon != null && mode == WidgetIconMode.CustomWithOverlay)
-                    DrawCustomIconOverlay(dc, icon);
-            }
+            // Mirror reflection below the drawing area, like the icon reflection.
+            DrawWidgetReflection(dc);
         }
         catch (Exception ex)
         {
             // A widget error must never crash the dock.
             Logger.Error($"Widget render error ({Item.Name}): {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Draws the widget's visible content (background + data/custom icon) into
+    /// <paramref name="dc"/>. Extracted from OnRender so the reflection bitmap can
+    /// reuse the exact same drawing without re-rendering the live element (which
+    /// RenderTargetBitmap.Render cannot capture reliably).
+    /// </summary>
+    private void RenderContent(DrawingContext dc)
+    {
+        DrawWidgetBackground(dc);
+
+        // Custom icon modes (spec §12.2): CustomIcon replaces the data drawing
+        // with the user's icon; CustomWithOverlay keeps the data drawing and
+        // stamps the icon in the bottom-right corner.
+        var icon = ResolveCustomIconImage();
+        var mode = Item?.WidgetIconMode ?? WidgetIconMode.Original;
+        if (icon != null && mode == WidgetIconMode.CustomIcon)
+        {
+            DrawCustomIcon(dc, icon);
+        }
+        else
+        {
+            RenderWidget(dc);
+            if (icon != null && mode == WidgetIconMode.CustomWithOverlay)
+                DrawCustomIconOverlay(dc, icon);
+        }
+    }
+
+    // Cached, vertically-flipped bitmap of the widget content. It is built
+    // OUTSIDE the render pass (the content is drawn into an offscreen DrawingVisual,
+    // since RenderTargetBitmap.Render cannot capture a live element) and refreshed
+    // on every timer tick so the reflection tracks the live data.
+    private RenderTargetBitmap? _reflectionBitmap;
+    private bool _reflectionRebuildPending;
+    private Rect? _contentBounds;
+
+    /// <summary>
+    /// Tight bounds of the widget's visible content inside its WidgetSize x
+    /// WidgetSize drawing area. The mirror reflection hugs these bounds instead of
+    /// the whole drawing area, so a widget whose content is smaller than its band
+    /// (the digital clock's text block) gets a reflection that sits right under the
+    /// content, at the same distance as the icons' reflections.
+    /// </summary>
+    protected virtual Rect GetContentBounds() => new(0, 0, WidgetSize, WidgetSize);
+
+    /// <summary>
+    /// How far the mirror reflection reaches below the widget's drawing band (DIP),
+    /// measured from the band's bottom edge. It can be smaller than the band's own
+    /// reflection height — even negative — when the content does not fill the band.
+    /// The dock uses it to size the element box and the bar's reflection reserve.
+    /// </summary>
+    public double GetReflectionExtentBelowBand()
+    {
+        var theme = Theme;
+        if (theme == null || !theme.ReflectionEnabled) return 0;
+        var bounds = ContentBounds();
+        double height = Math.Max(0, bounds.Height) * Math.Max(0, theme.ReflectionHeightRatio);
+        return bounds.Bottom + Math.Max(0, theme.ReflectionGap) + height - WidgetSize;
+    }
+
+    /// <summary>Content bounds: the cached value from the last reflection rebuild.</summary>
+    private Rect ContentBounds() => _contentBounds ?? GetContentBounds();
+
+    /// <summary>
+    /// Draws the mirror reflection below the widget: the cached, flipped content
+    /// bitmap drawn in horizontal slices that fade out with distance — the same
+    /// look as the icon reflection. It mirrors only the content bounds (not the
+    /// whole drawing area) and sits <see cref="DockTheme.ReflectionGap"/> below
+    /// them, so widgets whose content is smaller than their band are not left with
+    /// a detached, oversized reflection.
+    /// </summary>
+    private void DrawWidgetReflection(DrawingContext dc)
+    {
+        var theme = Theme;
+        if (theme == null || !theme.ReflectionEnabled) return;
+        double gap = Math.Max(0, theme.ReflectionGap);
+        double ratio = Math.Max(0, theme.ReflectionHeightRatio);
+
+        var bounds = ContentBounds();
+        double contentTop = Math.Clamp(bounds.Top, 0, WidgetSize);
+        double contentBottom = Math.Clamp(bounds.Bottom, 0, WidgetSize);
+        double contentHeight = contentBottom - contentTop;
+        double bandHeight = contentHeight * ratio;
+        if (bandHeight <= 0) return;
+        double width = WidgetSize * Math.Max(0.1, theme.ReflectionWidthScale);
+
+        // The bitmap is built outside the render pass; on the very first frame it
+        // is not ready yet, so schedule the build and skip drawing this frame.
+        var flipped = _reflectionBitmap;
+        if (flipped == null)
+        {
+            ScheduleReflectionRebuild();
+            return;
+        }
+
+        int size = flipped.PixelWidth;
+        double k = size / Math.Max(1.0, WidgetSize);   // bitmap pixels per DIP
+        // Rows of the flipped bitmap that hold the mirrored content: the bitmap is
+        // the full drawing area mirrored as a whole, so the content's rows sit at
+        // [size - contentBottom, size - contentTop] (already in mirror order).
+        int srcTop = Math.Max(0, (int)Math.Round(size - contentBottom * k));
+        int srcBottom = Math.Min(size, (int)Math.Round(size - contentTop * k));
+        int srcHeight = Math.Max(1, srcBottom - srcTop);
+
+        double top = contentBottom + gap;
+        double left = (WidgetSize - width) / 2;
+        const int slices = 12;
+        double sliceH = bandHeight / slices;
+        for (int i = 0; i < slices; i++)
+        {
+            double opacity = theme.ReflectionOpacity * Math.Clamp(ReflectionIntensity, 0, 1)
+                * (1.0 - (double)i / slices);
+            if (opacity <= 0.01) continue;
+            int y0 = srcTop + i * srcHeight / slices;
+            int y1 = srcTop + (i + 1) * srcHeight / slices;
+            var src = new CroppedBitmap(flipped, new Int32Rect(0, y0, size, Math.Max(1, y1 - y0)));
+            var dst = new Rect(left, top + i * sliceH, width, sliceH + 0.5);
+            dc.PushOpacity(opacity);
+            dc.DrawImage(src, dst);
+            dc.Pop();
+        }
+    }
+
+    /// <summary>
+    /// Queues a reflection-bitmap rebuild for after the current render pass
+    /// (RenderTargetBitmap.Render must not run inside OnRender).
+    /// </summary>
+    private void ScheduleReflectionRebuild()
+    {
+        if (_reflectionRebuildPending) return;
+        _reflectionRebuildPending = true;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            _reflectionRebuildPending = false;
+            RebuildReflectionBitmap();
+            InvalidateVisual();
+        }), System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    /// <summary>
+    /// Renders the widget content into an offscreen bitmap and stores a
+    /// vertically-flipped copy for the reflection. The content is drawn directly
+    /// into a DrawingVisual (RenderTargetBitmap.Render cannot capture a live
+    /// element reliably), so this never touches the on-screen render pass. Called
+    /// from the timer tick and after the first render.
+    /// </summary>
+    protected void RebuildReflectionBitmap()
+    {
+        try
+        {
+            int px = Math.Max(1, (int)Math.Ceiling(WidgetSize));
+            _contentBounds = GetContentBounds();
+
+            // Draw the content into an offscreen visual, then rasterise it.
+            var content = new DrawingVisual();
+            using (var cdc = content.RenderOpen())
+            {
+                RenderContent(cdc);
+            }
+            var bmp = new RenderTargetBitmap(px, px, 96, 96, PixelFormats.Pbgra32);
+            bmp.Render(content);
+            bmp.Freeze();
+
+            // Mirror it vertically once, so each horizontal slice below is already
+            // in reflection orientation (top slice = bottom of the content).
+            int size = bmp.PixelWidth;
+            var flipped = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
+            var visual = new DrawingVisual();
+            using (var fdc = visual.RenderOpen())
+            {
+                fdc.PushTransform(new ScaleTransform(1, -1, 0, size / 2.0));
+                fdc.DrawImage(bmp, new Rect(0, 0, size, size));
+            }
+            flipped.Render(visual);
+            flipped.Freeze();
+            _reflectionBitmap = flipped;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"Widget reflection bitmap failed ({Item.Name}): {ex.Message}");
         }
     }
 
@@ -249,11 +438,25 @@ public abstract class WidgetVisual : FrameworkElement
         pts.Freeze();
         dc.DrawGeometry(null, new Pen(brush, stroke) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }, pts);
 
-        // Percentage text
+        // Percentage text — drawn with the same brush as the value arc, so the
+        // widget's foreground colour also colours the readout (user request).
         var ft = new FormattedText($"{percent:0}%",
             System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-            new Typeface("Segoe UI"), 12, TextBrush, 1.0);
-        dc.DrawText(ft, new Point(center.X - ft.Width / 2, center.Y - ft.Height / 2));
+            new Typeface("Segoe UI"), 12, brush, 1.0);
+        // Identifier label (e.g. "CPU", "GPU 0", "C:\") stacked under the percentage
+        // so the user can tell same-kind widgets apart at a glance. It shares the
+        // value brush, so it always matches the gauge: the "Primo piano" colour the
+        // user picked, the default accent when none is set, and the danger colour
+        // when the gauge is in a warning state (user request).
+        FormattedText? fl = string.IsNullOrWhiteSpace(label) ? null : new FormattedText(label,
+            System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+            new Typeface("Segoe UI"), 8.5, brush, 1.0);
+        const double gap = 1;
+        double totalH = ft.Height + (fl?.Height ?? 0) + (fl != null ? gap : 0);
+        double top = center.Y - totalH / 2;
+        dc.DrawText(ft, new Point(center.X - ft.Width / 2, top));
+        if (fl != null)
+            dc.DrawText(fl, new Point(center.X - fl.Width / 2, top + ft.Height + gap));
     }
 
     /// <summary>Point on a circle at the given radius and angle (degrees).</summary>
@@ -373,7 +576,7 @@ public class CpuWidget : WidgetVisual
 
     protected override void RenderWidget(DrawingContext dc)
     {
-        DrawGauge(dc, _percent, L.Current.Get("Widget_Cpu"), _percent >= 85, WidgetSize, ResolveAccentColor());
+        DrawGauge(dc, _percent, "CPU", _percent >= 85, WidgetSize, ResolveAccentColor());
     }
 }
 
@@ -405,7 +608,7 @@ public class RamWidget : WidgetVisual
 
     protected override void RenderWidget(DrawingContext dc)
     {
-        DrawGauge(dc, _percent, L.Current.Get("Widget_Ram"), _percent >= 90, WidgetSize, ResolveAccentColor());
+        DrawGauge(dc, _percent, "RAM", _percent >= 90, WidgetSize, ResolveAccentColor());
     }
 }
 
@@ -462,7 +665,8 @@ public class DiskWidget : WidgetVisual
 
     protected override void RenderWidget(DrawingContext dc)
     {
-        DrawGauge(dc, _percent, L.Current.Format("Widget_DiskValue", _drive, 0), _percent >= 90, WidgetSize, ResolveAccentColor());
+        // Label inside the ring identifies the monitored drive (e.g. "C:\").
+        DrawGauge(dc, _percent, _drive + ":\\", _percent >= 90, WidgetSize, ResolveAccentColor());
     }
 }
 
@@ -551,7 +755,13 @@ public class ClockDigitalWidget : WidgetVisual
     public override string? GetTooltipInfo()
         => DateTime.Now.ToString("dddd, d MMMM yyyy HH:mm:ss", System.Globalization.CultureInfo.CurrentCulture);
 
-    protected override void RenderWidget(DrawingContext dc)
+    /// <summary>
+    /// Builds the time + date text block (fonts, colours and the vertical position
+    /// that centres it in the drawing area). Shared by the renderer and by
+    /// <see cref="GetContentBounds"/> so the mirror reflection hugs the text block
+    /// instead of the whole (larger) drawing band.
+    /// </summary>
+    private (FormattedText Time, FormattedText Date, double TopY, double TotalHeight) BuildTextBlock()
     {
         // Font sizes scale with the widget drawing area so the clock stays readable
         // when the dock renders it enlarged (the digital clock is bigger than a
@@ -578,9 +788,21 @@ public class ClockDigitalWidget : WidgetVisual
         // Vertically centre the time+date block inside the drawing area. The dock
         // centres the whole drawing band on the bar's cross centre, so centring the
         // block here makes the clock sit centred in the bar, like the icons.
-        double topY = (WidgetSize - totalH) / 2.0;
+        return (ft, ft2, (WidgetSize - totalH) / 2.0, totalH);
+    }
+
+    protected override void RenderWidget(DrawingContext dc)
+    {
+        var (ft, ft2, topY, _) = BuildTextBlock();
         dc.DrawText(ft, new Point((WidgetSize - ft.Width) / 2, topY));
-        dc.DrawText(ft2, new Point((WidgetSize - ft2.Width) / 2, topY + ft.Height + gap));
+        dc.DrawText(ft2, new Point((WidgetSize - ft2.Width) / 2, topY + ft.Height + WidgetSize * 0.06));
+    }
+
+    /// <summary>The centred time+date block: the reflection mirrors this, not the band.</summary>
+    protected override Rect GetContentBounds()
+    {
+        var (_, _, topY, totalH) = BuildTextBlock();
+        return new Rect(0, topY, WidgetSize, totalH);
     }
 }
 
@@ -616,6 +838,236 @@ public class ClockAnalogWidget : WidgetVisual
         var end = PointOnCircle(center, length, degrees - 90);
         dc.DrawLine(new Pen(new SolidColorBrush(color ?? Color.FromRgb(0xE8, 0xEC, 0xF2)), thickness)
         { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }, center, end);
+    }
+}
+
+/// <summary>
+/// GPU usage widget: overall graphics-adapter utilisation read from the Windows
+/// GPU performance counters (WMI). The only utilisation counter Windows exposes
+/// is per-process/per-engine (\GPU Engine\Utilization Percentage), so the value
+/// shown for an adapter is its busiest engine's total load: per-process
+/// utilisations are summed per engine, then the maximum across the adapter's
+/// engines is taken (clamped to 0–100). When several adapters are present the
+/// user picks which one to monitor from the widget's right-click menu (stored on
+/// the item as <see cref="DockItem.WidgetGpu"/>), exactly like the Disk widget's
+/// drive menu. The WMI query runs off the UI thread so the dock never stutters.
+/// </summary>
+public class GpuWidget : WidgetVisual
+{
+    private double _percent;
+    private string _gpuName = string.Empty;
+    private bool _querying;
+
+    // Adapter LUIDs seen by the most recent background query. The right-click
+    // menu reads this cache instead of running a heavy WMI scan (500+ instances)
+    // on the UI thread, which could freeze the dock for seconds or fail and leave
+    // the "pick a GPU" submenu missing.
+    private static readonly List<string> _cachedLuids = new();
+    private static readonly object _cacheLock = new();
+
+    public GpuWidget(DockItem item, double size) : base(item, size) { }
+
+    public override void Update()
+    {
+        // WMI can be slow (especially the first call); run it on a background
+        // thread and repaint when the result lands, so the UI thread is never blocked.
+        if (_querying) return;
+        _querying = true;
+        string selected = Item?.WidgetGpu ?? string.Empty;
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            try { QueryGpu(selected); }
+            catch { /* keep the last value */ }
+            finally
+            {
+                _querying = false;
+                try
+                {
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        RebuildReflectionBitmap();
+                        InvalidateVisual();
+                    }));
+                }
+                catch { /* dispatcher shutting down */ }
+            }
+        });
+    }
+
+    // Matches the adapter LUID, engine index and engine type inside a GPUEngine
+    // instance name, e.g. "pid_123_luid_0x00000000_0x00014FD5_phys_0_eng_0_engtype_3D".
+    private static readonly System.Text.RegularExpressions.Regex EngineInstance =
+        new(@"luid_(0x[0-9A-Fa-f]+)_(0x[0-9A-Fa-f]+)_phys_\d+_eng_(\d+)_engtype_(\w+)",
+            System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>
+    /// Hides virtual/software render adapters from the list. Those (the WDM basic
+    /// render driver and similar) expose only a single "3D" engine, while real
+    /// GPUs expose a full engine set (3D, Copy, VideoEncode, …). They are removed
+    /// only when at least one richer adapter is present, so a system whose only
+    /// "adapter" is a virtual one still shows it rather than nothing.
+    /// </summary>
+    private static List<string> FilterRealAdapters(
+        List<string> luids, Dictionary<string, HashSet<string>> engTypes)
+    {
+        static bool IsVirtual(string l, Dictionary<string, HashSet<string>> t) =>
+            t.TryGetValue(l, out var s) && s.Count == 1 && s.Contains("3D");
+        if (!luids.Any(l => !IsVirtual(l, engTypes))) return luids;
+        return luids.Where(l => !IsVirtual(l, engTypes)).ToList();
+    }
+
+    private void QueryGpu(string selected)
+    {
+        using var searcher = new ManagementObjectSearcher(
+            "SELECT Name, UtilizationPercentage FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine");
+
+        // Sum each engine's per-process utilisation, grouped by (adapter, engine).
+        var engineTotals = new Dictionary<(string Luid, int Eng), double>();
+        var engTypes = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var luids = new List<string>();
+        foreach (ManagementObject mo in searcher.Get())
+        {
+            using (mo)
+            {
+                string name = mo["Name"]?.ToString() ?? string.Empty;
+                var m = EngineInstance.Match(name);
+                if (!m.Success) continue;
+                string luid = m.Groups[1].Value + "_" + m.Groups[2].Value;
+                int eng = int.Parse(m.Groups[3].Value);
+                double util = 0;
+                var raw = mo["UtilizationPercentage"];
+                if (raw != null) double.TryParse(raw.ToString(), out util);
+
+                if (!luids.Contains(luid)) luids.Add(luid);
+                if (!engTypes.TryGetValue(luid, out var types))
+                {
+                    types = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    engTypes[luid] = types;
+                }
+                types.Add(m.Groups[4].Value);
+                var key = (luid, eng);
+                engineTotals[key] = engineTotals.GetValueOrDefault(key) + util;
+            }
+        }
+
+        luids.Sort(StringComparer.OrdinalIgnoreCase);
+        // Hide virtual/software render adapters (single "3D" engine) when real GPUs exist.
+        luids = FilterRealAdapters(luids, engTypes);
+
+        // Refresh the shared cache so the right-click menu can list adapters
+        // without a heavy synchronous WMI scan on the UI thread.
+        lock (_cacheLock)
+        {
+            _cachedLuids.Clear();
+            _cachedLuids.AddRange(luids);
+        }
+
+        // If the saved selection is no longer present (e.g. a virtual adapter that
+        // is now hidden), fall back to the first real adapter.
+        if (!string.IsNullOrEmpty(selected) &&
+            !luids.Any(l => l.Equals(selected, StringComparison.OrdinalIgnoreCase)))
+        {
+            selected = string.Empty;
+        }
+
+        // Per adapter: the busiest engine's total load is the adapter's utilisation.
+        double percent = -1;
+        string matchedLuid = string.Empty;
+        foreach (var luid in luids)
+        {
+            double adapterUtil = 0;
+            foreach (var entry in engineTotals)
+            {
+                if (entry.Key.Luid == luid && entry.Value > adapterUtil) adapterUtil = entry.Value;
+            }
+            adapterUtil = Math.Clamp(adapterUtil, 0, 100);
+
+            // No explicit selection: take the first adapter. Otherwise match by LUID.
+            bool match = string.IsNullOrEmpty(selected)
+                ? percent < 0
+                : luid.Equals(selected, StringComparison.OrdinalIgnoreCase);
+            if (match)
+            {
+                percent = adapterUtil;
+                matchedLuid = luid;
+                if (!string.IsNullOrEmpty(selected)) break;
+            }
+        }
+
+        if (percent >= 0)
+        {
+            _percent = percent;
+            int idx = luids.FindIndex(l => l.Equals(matchedLuid, StringComparison.OrdinalIgnoreCase));
+            _gpuName = idx >= 0 ? "GPU " + idx : matchedLuid;
+        }
+    }
+
+    /// <summary>
+    /// The graphics adapters visible to the GPU performance counters, by LUID
+    /// (sorted). Used by the right-click menu to offer a choice when there is
+    /// more than one; the menu labels them "GPU 0", "GPU 1", … (zero-based, the same
+    /// numbering the widget label shows).
+    /// </summary>
+    public static IReadOnlyList<string> GetAvailableGpus()
+    {
+        // Fast path: the background query keeps this cache fresh, so the menu
+        // normally opens instantly without touching WMI on the UI thread.
+        lock (_cacheLock)
+        {
+            if (_cachedLuids.Count > 0) return _cachedLuids.ToList();
+        }
+
+        // Slow path (first ever call, before any background query has run):
+        // enumerate the adapters once and seed the cache.
+        var luids = new List<string>();
+        var engTypes = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(
+                "SELECT Name FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine");
+            foreach (ManagementObject mo in searcher.Get())
+            {
+                using (mo)
+                {
+                    string name = mo["Name"]?.ToString() ?? string.Empty;
+                    var m = EngineInstance.Match(name);
+                    if (!m.Success) continue;
+                    string luid = m.Groups[1].Value + "_" + m.Groups[2].Value;
+                    if (!luids.Contains(luid)) luids.Add(luid);
+                    if (!engTypes.TryGetValue(luid, out var types))
+                    {
+                        types = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        engTypes[luid] = types;
+                    }
+                    types.Add(m.Groups[4].Value);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"GPU adapter enumeration failed: {ex.Message}");
+        }
+        luids.Sort(StringComparer.OrdinalIgnoreCase);
+        luids = FilterRealAdapters(luids, engTypes);
+        lock (_cacheLock)
+        {
+            _cachedLuids.Clear();
+            _cachedLuids.AddRange(luids);
+        }
+        return luids;
+    }
+
+    public override string? GetTooltipInfo()
+    {
+        string name = string.IsNullOrEmpty(_gpuName) ? "GPU" : _gpuName;
+        return L.Current.Format("Widget_InfoGpu", (int)Math.Round(_percent), name);
+    }
+
+    protected override void RenderWidget(DrawingContext dc)
+    {
+        // Label shows which adapter is monitored ("GPU 0", "GPU 1", …); falls back
+        // to plain "GPU" until the first background query has run.
+        DrawGauge(dc, _percent, string.IsNullOrEmpty(_gpuName) ? "GPU" : _gpuName, _percent >= 90, WidgetSize, ResolveAccentColor());
     }
 }
 
@@ -703,6 +1155,7 @@ public static class WidgetFactory
             WidgetKind.Cpu => new CpuWidget(item, size),
             WidgetKind.Ram => new RamWidget(item, size),
             WidgetKind.Disk => new DiskWidget(item, size),
+            WidgetKind.Gpu => new GpuWidget(item, size),
             WidgetKind.Network => new NetworkWidget(item, size),
             WidgetKind.ClockDigital => new ClockDigitalWidget(item, size),
             WidgetKind.ClockAnalog => new ClockAnalogWidget(item, size),

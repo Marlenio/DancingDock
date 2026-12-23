@@ -1,6 +1,7 @@
 <Window x:Class="DancingDock.Views.DockWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:DancingDock.Views"
         Title="DancingDock"
         WindowStyle="None"
         AllowsTransparency="True"
@@ -23,7 +24,10 @@
             alive for hit-testing.
         -->
         <Border x:Name="HitSurface" Background="#01000000"/>
-        <Border x:Name="BarBorder" Visibility="Collapsed" IsHitTestVisible="False"/>
+        <!-- Geometric background surface (Classic, Capsule, Floating Plate, ...).
+             Paints the vector geometry produced by ShapeGeometryBuilder in
+             window coordinates; hidden when the shape draws no background. -->
+        <local:ShapeSurface x:Name="BarSurface" Visibility="Collapsed" IsHitTestVisible="False"/>
         <Canvas x:Name="IconsCanvas" Background="Transparent"/>
         <Border x:Name="DropIndicator" Visibility="Collapsed" IsHitTestVisible="False"
                 CornerRadius="3" Background="#884A90D9"/>
