@@ -1,6 +1,8 @@
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using DancingDock.Interop;
 using DancingDock.Models;
 using DancingDock.ViewModels;
 
@@ -174,11 +176,47 @@ public class TooltipWindow : Window
                 break;
         }
 
-        // Keep on screen.
-        offsetX = Math.Max(4, Math.Min(offsetX, SystemParameters.WorkArea.Width - Width - 4));
-        offsetY = Math.Max(4, Math.Min(offsetY, SystemParameters.WorkArea.Height - Height - 4));
+        // Keep on screen: clamp against the work area of the monitor that
+        // contains the dock. SystemParameters.WorkArea is the PRIMARY monitor
+        // only, so with the dock on a secondary monitor the tooltip was dragged
+        // back toward the primary instead of staying on its own screen.
+        var wa = GetAnchorWorkArea(anchor);
+        offsetX = Math.Max(wa.Left + 4, Math.Min(offsetX, wa.Right - Width - 4));
+        offsetY = Math.Max(wa.Top + 4, Math.Min(offsetY, wa.Bottom - Height - 4));
 
         Left = offsetX;
         Top = offsetY;
+    }
+
+    /// <summary>
+    /// Work area (in DIPs, the same space as Window.Left/Top) of the monitor
+    /// nearest to the anchor window's centre.
+    /// </summary>
+    private static Rect GetAnchorWorkArea(Window anchor)
+    {
+        try
+        {
+            double scale = 1.0;
+            if (PresentationSource.FromVisual(anchor)?.CompositionTarget != null)
+                scale = PresentationSource.FromVisual(anchor)!.CompositionTarget!.TransformToDevice.M11;
+            if (scale <= 0) scale = 1.0;
+
+            var pt = new NativeMethods.POINT
+            {
+                x = (int)Math.Round((anchor.Left + anchor.Width / 2) * scale),
+                y = (int)Math.Round((anchor.Top + anchor.Height / 2) * scale)
+            };
+            IntPtr hMon = NativeMethods.MonitorFromPoint(pt, NativeMethods.MONITOR_DEFAULTTONEAREST);
+            var mi = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
+            if (hMon != IntPtr.Zero && NativeMethods.GetMonitorInfo(hMon, ref mi))
+            {
+                return new Rect(
+                    mi.rcWork.Left / scale, mi.rcWork.Top / scale,
+                    (mi.rcWork.Right - mi.rcWork.Left) / scale,
+                    (mi.rcWork.Bottom - mi.rcWork.Top) / scale);
+            }
+        }
+        catch { /* fall back below */ }
+        return SystemParameters.WorkArea;
     }
 }

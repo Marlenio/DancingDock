@@ -35,17 +35,12 @@ public partial class DockWindow : Window
         public WidgetVisual? Widget;
         public double BaseSize;
         public bool IsSeparator;
+        /// <summary>Engine magnification scale for this slot; the reset baseline for effect animations.</summary>
+        public double EngineScale = 1.0;
     }
 
     private readonly List<DockSlot> _slots = new();
     private bool _isHorizontal = true;
-
-    /// <summary>
-    /// The digital clock widget is rendered this many times the standard icon size so
-    /// its time and date stay readable (user request: "the calendar widget must be
-    /// bigger"). Other widgets keep the icon size.
-    /// </summary>
-    private const double DigitalClockScale = 1.5;
 
     // Visual trim applied to the bar background's cross padding: the background
     // sits 10px closer to the content band on each cross side (top/bottom for
@@ -65,7 +60,6 @@ public partial class DockWindow : Window
     private double _maxTotal;
     private double _axisLength;   // window length along the dock axis (DIP)
     private double _iconScale = 1.0;   // auto fit-to-screen icon shrink factor
-    private bool _fitAdjusted;         // guard so the fit rebuild runs once per pass
     private double _thickness;    // window thickness perpendicular (DIP)
     private double _maxBand;      // widest element band (pedestal/widget area) across the dock (DIP)
     private double _reflectionReserve; // mirror space below the widest band, kept inside the window (DIP)
@@ -122,6 +116,10 @@ public partial class DockWindow : Window
         Loaded += OnLoaded;
         SourceInitialized += OnSourceInitialized;
         Closing += OnClosing;
+        // The cached hit-test band is only valid for a given window rect + layout;
+        // any move/resize invalidates it.
+        LocationChanged += (_, _) => InvalidateBandCache();
+        SizeChanged += (_, _) => InvalidateBandCache();
 
         RootGrid.AllowDrop = true;
         RootGrid.DragOver += OnDragOver;
@@ -183,13 +181,45 @@ public partial class DockWindow : Window
             int x = unchecked((short)(lParam.ToInt64() & 0xFFFF));
             int y = unchecked((short)((lParam.ToInt64() >> 16) & 0xFFFF));
 
-            if (!GetBarBandScreenRect().Contains(x, y))
+            if (!IsDockOwnedPixel(x, y))
             {
                 handled = true;
                 return new IntPtr(HTTRANSPARENT);
             }
         }
         return IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// True when a screen pixel belongs to the dock for hit-testing purposes. The dock
+    /// captures input only where it actually draws something: the rectangle the shape
+    /// painted on the current frame when it paints a background plate, otherwise the
+    /// visible row (the icons and the gaps between them, following the magnification).
+    /// Everything else — the reflection strip of a background-less shape, the inner
+    /// headroom and, above all, the window length beside the bar (the window is
+    /// sized for the *magnified* row, so it is far longer than the visible bar) —
+    /// is click-through, so windows behind the dock (title bars, content) can be
+    /// clicked and focused there.
+    /// </summary>
+    private bool IsDockOwnedPixel(int screenX, int screenY)
+    {
+        // An empty dock keeps its whole window clickable: the discoverability hint
+        // and the drag&drop target live there and there are no elements to test.
+        if (_slots.Count == 0) return true;
+
+        // A shape that paints a surface owns exactly the surface it painted on the
+        // current frame (padding + content band + mirror/resting strip), so the
+        // owned area follows the bar while it grows with magnification and stops
+        // dead at its edges.
+        if (BarSurface.Visibility == Visibility.Visible)
+            return _hasDrawnBar && ToScreenPixels(_drawnBarRect).Contains(screenX, screenY);
+
+        // No plate: the visible row owns its pixels — the icons AND the gaps between
+        // them, because the row is the bar (the dock context menu has to stay reachable
+        // when the shape paints no background). Everything outside the row stays
+        // click-through: the inner headroom, the reflection strip and the empty window
+        // length beside the bar, so windows behind the dock can still be grabbed there.
+        return GetVisibleBarScreenRect().Contains(screenX, screenY);
     }
 
     /// <summary>
@@ -238,6 +268,7 @@ public partial class DockWindow : Window
         _vm.ExitRequested += () => Dispatcher.BeginInvoke(() => Close());
         _vm.ShowHideRequested += ToggleShowHide;
         _vm.ShowSettingsRequested += OpenSettings;
+        _vm.AboutRequested += ShowAbout;
 
         try { _vm.TrayService.Install(); }
         catch (Exception ex) { Logger.Error("Tray icon install failed", ex); }
@@ -268,11 +299,13 @@ public partial class DockWindow : Window
         if (want && !_cursorHooked)
         {
             _vm.MouseService.CursorMoved += OnGlobalCursorMoved;
+            _vm.MouseService.MouseClicked += OnGlobalMouseClicked;
             _cursorHooked = true;
         }
         else if (!want && _cursorHooked)
         {
             _vm.MouseService.CursorMoved -= OnGlobalCursorMoved;
+            _vm.MouseService.MouseClicked -= OnGlobalMouseClicked;
             _cursorHooked = false;
         }
     }
@@ -288,8 +321,20 @@ public partial class DockWindow : Window
         if (_cursorHooked)
         {
             _vm.MouseService.CursorMoved -= OnGlobalCursorMoved;
+            _vm.MouseService.MouseClicked -= OnGlobalMouseClicked;
             _cursorHooked = false;
         }
+        // Detach the render loop explicitly: CompositionTarget.Rendering is a static
+        // event, so a closed window whose handler is still attached stays rooted in
+        // memory (whole visual tree leak) and keeps running OnRendering.
+        if (_renderHooked)
+        {
+            CompositionTarget.Rendering -= OnRendering;
+            _renderHooked = false;
+        }
+        _loaded = false;
+        _dragSlot = null;
+        _dragging = false;
         _overlapTimer?.Stop();
         _fullscreenTimer?.Stop();
         _tooltipService?.Hide();
@@ -302,6 +347,12 @@ public partial class DockWindow : Window
 
     private void BuildVisuals()
     {
+        // Stop the outgoing widgets' update timers before dropping them: a
+        // DispatcherTimer roots its Tick closure, so a widget removed without
+        // StopTimer keeps polling (disk/GPU/recycle bin) and holding its
+        // reflection bitmaps forever.
+        foreach (var slot in _slots) slot.Widget?.StopTimer();
+
         IconsCanvas.Children.Clear();
         _slots.Clear();
         _effects.Clear();
@@ -370,14 +421,11 @@ public partial class DockWindow : Window
             }
             else if (item.Kind == DockItemType.Widget)
             {
-                // The digital clock is drawn larger than a standard icon so its time and
-                // date stay readable; every other widget keeps the icon size. The element
-                // reserves reflection/label space below the drawing area; the dock centres
-                // each element's drawing band on the bar's cross centre, and the widget
-                // centres its text block inside that band.
-                double widgetSize = item.WidgetKind == WidgetKind.ClockDigital
-                    ? iconSize * DigitalClockScale
-                    : iconSize;
+                // Every widget keeps the standard icon size so the clock no longer
+                // towers over its neighbours (user request). The element reserves
+                // reflection/label space below the drawing area; the dock centres each
+                // element's drawing band on the bar's cross centre.
+                double widgetSize = iconSize;
 
                 // The widget mirrors its own content bounds (not the whole drawing
                 // band), so the element box reserves exactly the space its reflection
@@ -490,6 +538,9 @@ public partial class DockWindow : Window
 
     private void ComputeLayoutMetrics()
     {
+        // Band inputs (_maxBand, _thickness, reflection reserve, cross centre) are
+        // recomputed here, so the cached hit-test band is stale from now on.
+        InvalidateBandCache();
         _isHorizontal = _vm.Settings.Edge == DockEdge.Top || _vm.Settings.Edge == DockEdge.Bottom;
 
         double spacing = _vm.Settings.IconSpacing;
@@ -535,18 +586,24 @@ public partial class DockWindow : Window
             }
         }
 
-        if (_slots.Count > 0 && restLen > availAxis && !_fitAdjusted)
+        // Fit-to-screen icon scale is recomputed from scratch on every pass:
+        // BaseSize already embeds the current _iconScale, so dividing it back
+        // out recovers the natural content length. The dock therefore grows
+        // back to full icon size when items are removed (or the screen grows)
+        // instead of staying permanently shrunk. The 0.01 dead-band keeps the
+        // rebuild from oscillating.
+        if (_slots.Count > 0)
         {
             double contentNoSpacing = 0;
             foreach (var s in _slots) contentNoSpacing += s.BaseSize;
+            double natural = _iconScale > 0.01 ? contentNoSpacing / _iconScale : contentNoSpacing;
             double availContent = availAxis - 2 * margin - spacing * (_slots.Count - 1);
-            double scale = contentNoSpacing > 0 ? availContent / contentNoSpacing : 1.0;
+            double scale = natural > 0 ? availContent / natural : 1.0;
             scale = Math.Clamp(scale, 0.4, 1.0);
-            if (scale < _iconScale - 0.01)
+            if (Math.Abs(scale - _iconScale) > 0.01)
             {
                 _iconScale = scale;
-                _fitAdjusted = true;
-                BuildVisuals(); // rebuild once with the smaller icons
+                BuildVisuals(); // rebuild once with the new icon size
                 return;
             }
         }
@@ -656,7 +713,87 @@ public partial class DockWindow : Window
                 break;
         }
 
+        UpdateHitSurface();
         RefreshBar();
+    }
+
+    private string _lastClipStamp = string.Empty;
+    private DateTime _lastClipStampAt;
+
+    /// <summary>
+    /// Clips the alpha-1 hit surface to the area the dock actually paints. Windows
+    /// hit-tests a layered window per pixel <em>before</em> any message reaches it:
+    /// every pixel with non-zero alpha swallows the mouse, whatever WM_NCHITTEST would
+    /// answer afterwards. So the surface must be limited not only across the bar
+    /// (headroom, reflection, labels) but also ALONG it: the window is sized for the
+    /// magnified row and is therefore much longer than the visible bar, and that empty
+    /// length belongs to the windows behind the dock. Recomputed whenever the layout
+    /// changes and on every animation frame, so the owned area grows and shrinks with
+    /// the bar instead of lagging behind it.
+    /// </summary>
+    private void UpdateHitClip()
+    {
+        // Null clip: nothing is laid out yet (or the dock is empty, which stays fully
+        // clickable so the hint and the drop target remain reachable).
+        var dip = VisibleBarRectDip();
+        Geometry? clip = dip.HasValue ? new RectangleGeometry(dip.Value) : null;
+        HitSurface.Clip = clip;
+
+        // Throttled diagnostic (Debug level): the owned area is otherwise invisible and
+        // unverifiable from the outside.
+        string stamp = clip == null
+            ? "null"
+            : $"{clip.Bounds.Left:F1},{clip.Bounds.Top:F1} {clip.Bounds.Width:F1}x{clip.Bounds.Height:F1}";
+        if (stamp != _lastClipStamp && (DateTime.UtcNow - _lastClipStampAt).TotalSeconds > 1.0)
+        {
+            _lastClipStamp = stamp;
+            _lastClipStampAt = DateTime.UtcNow;
+            var (cs, ce) = GetBarCrossSpan(includeReflection: false);
+            Logger.Debug($"Hit clip {stamp} | drawnBar={_hasDrawnBar} {_drawnBarRect} | cross {cs:F1}..{ce:F1} | axisLen {_axisLength:F1} | slots {_slots.Count}");
+        }
+    }
+
+    /// <summary>
+    /// Restricts the invisible hit surface to the visible bar band. The window is
+    /// thicker than the bar (inner headroom for magnification, reflection and labels);
+    /// if the alpha-1 hit surface covered the whole window rect those transparent areas
+    /// would still swallow mouse input, so windows behind the dock (e.g. a title bar just
+    /// below it) could not be grabbed. Keeping the surface on the band leaves the rest at
+    /// alpha 0, which a layered window passes through per pixel.
+    /// Along the dock axis the surface is stretched, and <see cref="UpdateHitClip"/> then
+    /// clips it to the visible row: the clip has to follow the magnified icons, so it is
+    /// recomputed on every animation frame instead of being baked into the layout.
+    /// </summary>
+    private void UpdateHitSurface()
+    {
+        if (_maxBand <= 0)
+        {
+            HitSurface.HorizontalAlignment = HorizontalAlignment.Stretch;
+            HitSurface.VerticalAlignment = VerticalAlignment.Stretch;
+            HitSurface.Width = double.NaN;
+            HitSurface.Height = double.NaN;
+            HitSurface.Margin = new Thickness(0);
+            return;
+        }
+
+        var (start, end) = GetBarCrossSpan(includeReflection: false);
+        double span = Math.Max(1, end - start);
+        if (_isHorizontal)
+        {
+            HitSurface.HorizontalAlignment = HorizontalAlignment.Stretch;
+            HitSurface.VerticalAlignment = VerticalAlignment.Top;
+            HitSurface.Width = double.NaN;
+            HitSurface.Height = span;
+            HitSurface.Margin = new Thickness(0, start, 0, 0);
+        }
+        else
+        {
+            HitSurface.HorizontalAlignment = HorizontalAlignment.Left;
+            HitSurface.VerticalAlignment = VerticalAlignment.Stretch;
+            HitSurface.Width = span;
+            HitSurface.Height = double.NaN;
+            HitSurface.Margin = new Thickness(start, 0, 0, 0);
+        }
     }
 
     /// <summary>Maps the displacement-limit setting to a 0..1 expansion budget.</summary>
@@ -703,6 +840,10 @@ public partial class DockWindow : Window
             }
             pos += slot.BaseSize + spacing;
         }
+
+        // The owned (alpha-1) area follows the layout: best effort here, refined by
+        // the bar refresh and the render loop once the new positions are arranged.
+        UpdateHitClip();
     }
 
     /// <summary>
@@ -792,7 +933,7 @@ public partial class DockWindow : Window
     /// plus its padding, extended on the inner side by the reflection reserve so the
     /// glass covers the mirror strip. Clamped to the window bounds.
     /// </summary>
-    private (double Start, double End) GetBarCrossSpan()
+    private (double Start, double End) GetBarCrossSpan(bool includeReflection = true)
     {
         if (_maxBand <= 0) return (0, _thickness);
         double pad = ResolveBarPadding().CrossStart;
@@ -800,8 +941,11 @@ public partial class DockWindow : Window
         double centre = BarCrossCentre();
         double start = centre - _maxBand / 2.0 - pad;
         double end = centre + _maxBand / 2.0 + pad;
-        if (atEnd) start -= _reflectionReserve;
-        else end += _reflectionReserve;
+        if (includeReflection)
+        {
+            if (atEnd) start -= _reflectionReserve;
+            else end += _reflectionReserve;
+        }
         return (Math.Max(0, start), Math.Min(_thickness, end));
     }
 
@@ -935,7 +1079,9 @@ public partial class DockWindow : Window
             _finalLayoutApplied = !animating;
 
             // Adaptive background: follow the animated icon geometry every frame.
+            // Without the adaptive bar the clip still has to track the moving icons.
             if (settings.AdaptiveBarEnabled) RefreshBar();
+            else UpdateHitClip();
         }
 
         // Per-icon effect animations.
@@ -992,6 +1138,7 @@ public partial class DockWindow : Window
                 // Spec section 7: no vertical lift during normal mouse-over. The
                 // element keeps the common baseline and grows away from the edge;
                 // any bounce is a separate, optional effect (EvaluateEffects).
+                slot.EngineScale = scale;
                 slot.Icon.CurrentScale = scale;
                 slot.Icon.CurrentLift = 0;
                 // Per-frame defaults; effect animations override these below.
@@ -1135,8 +1282,11 @@ public partial class DockWindow : Window
 
             switch (eff.Kind)
             {
+                // Effects assign ABSOLUTE animated values: ApplyEngineLayout's
+                // per-frame reset is skipped once the engine settles, so any
+                // += / *= accumulation would compound every frame and run away.
                 case HoverEffect.Bounce:
-                    icon.CurrentLift += Math.Abs(Math.Sin(t * Math.PI * 3)) * 14 * (1 - t);
+                    icon.CurrentLift = Math.Abs(Math.Sin(t * Math.PI * 3)) * 14 * (1 - t);
                     break;
                 case HoverEffect.Glow:
                     icon.CurrentGlow = Math.Max(icon.CurrentGlow, wave);
@@ -1148,10 +1298,10 @@ public partial class DockWindow : Window
                     icon.CurrentOpacity = 1 - wave * 0.5;
                     break;
                 case HoverEffect.Lift:
-                    icon.CurrentLift += 10 * wave;
+                    icon.CurrentLift = 10 * wave;
                     break;
                 case HoverEffect.Zoom:
-                    icon.CurrentScale *= 1 + 0.12 * wave;
+                    icon.CurrentScale = eff.Slot.EngineScale * (1 + 0.12 * wave);
                     break;
                 case HoverEffect.LaunchGlow:
                     // Fast attack, smooth decay halo burst.
@@ -1166,6 +1316,7 @@ public partial class DockWindow : Window
     private void ResetIconAnimatedState(DockSlot slot)
     {
         if (slot.Icon == null) return;
+        slot.Icon.CurrentScale = slot.EngineScale;
         slot.Icon.CurrentLift = 0;
         slot.Icon.CurrentGlow = 0;
         slot.Icon.CurrentSwing = 0;
@@ -1250,6 +1401,26 @@ public partial class DockWindow : Window
                     bin.Empty();
             };
             menu.Items.Add(empty);
+        }
+
+        // Recycle Bin widget: let the user supply one icon per state (empty / full).
+        // Stored on the item, persisted with the config and applied immediately.
+        if (widget is RecycleBinWidget)
+        {
+            var binIcons = new MenuItem { Header = L.Current.Get("Widget_BinIconMenu") };
+            binIcons.Click += (_, _) => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                // Deferred until the context menu has fully closed: the menu popup
+                // holds the mouse capture, and a modal dialog opened on top of it
+                // never receives the clicks (same fix as ChangeIconDialog).
+                var dlg = new BinIconDialog(widget.Item, _vm) { Owner = this };
+                if (dlg.ShowDialog() == true)
+                {
+                    widget.RefreshAppearance();
+                    RefreshBar();
+                }
+            }), DispatcherPriority.ApplicationIdle);
+            menu.Items.Add(binIcons);
         }
 
         // Disk widget: when more than one disk is available, let the user pick which
@@ -1338,24 +1509,6 @@ public partial class DockWindow : Window
 
         menu.Items.Add(properties);
 
-        // Full properties dialog (spec §12): name, description, tooltip, all colours via
-        // the ARGB picker, opacity, custom icon + mode, update interval and app association.
-        var fullProps = new MenuItem { Header = L.Current.Get("WidgetProps_FullMenu") };
-        fullProps.Click += (_, _) =>
-        {
-            var dlg = new WidgetPropertiesWindow(widget.Item, _vm) { Owner = this };
-            if (dlg.ShowDialog() == true)
-            {
-                // Apply appearance (opacity, colours, custom icon) immediately.
-                widget.RefreshAppearance();
-                // Apply the update-interval override and restart the timer.
-                widget.UpdateIntervalMs = widget.Item.WidgetUpdateIntervalMs ?? _vm.Settings.WidgetUpdateIntervalMs;
-                widget.StartTimer();
-                RefreshBar();
-            }
-        };
-        menu.Items.Add(fullProps);
-
         // Remove: widgets live in the same item collection as icons, so the
         // shared removal flow (confirm + RemoveItem) applies here too.
         menu.Items.Add(new Separator());
@@ -1388,6 +1541,7 @@ public partial class DockWindow : Window
         ("Widget_ColorBlue",    "#339AF0"),
         ("Widget_ColorPurple",  "#7950F2"),
         ("Widget_ColorPink",    "#F06595"),
+        ("Widget_ColorGray",    "#868E96"),
         ("Widget_ColorBlack",   "#000000"),
         ("Widget_ColorWhite",   "#FFFFFF"),
     };
@@ -1457,6 +1611,31 @@ public partial class DockWindow : Window
         _dragStartPos = e.GetPosition(IconsCanvas);
         _dragging = false;
         slot.Element.CaptureMouse();
+        // If capture is stolen (window switch, system dialog, a rebuild detaching the
+        // element) MouseUp never runs: end the drag here, otherwise _dragging stays
+        // true forever, permanently disabling magnification and the render-loop
+        // unsubscribe and leaving the element stuck at ZIndex 100 / faded.
+        slot.Element.LostMouseCapture += OnDragLostCapture;
+    }
+
+    /// <summary>Cancels an interrupted drag (mouse capture lost before MouseUp).</summary>
+    private void OnDragLostCapture(object sender, MouseEventArgs e)
+    {
+        if (sender is UIElement el) el.LostMouseCapture -= OnDragLostCapture;
+        if (_dragSlot == null) return;
+
+        if (_dragging)
+        {
+            Canvas.SetZIndex(_dragSlot.Element, 0);
+            if (_dragSlot.Widget != null) _dragSlot.Widget.RefreshAppearance();
+            else if (_dragSlot.Icon != null) _dragSlot.Icon.Opacity = 1;
+        }
+        _dragSlot = null;
+        _dragging = false;
+        _insertionIndex = -1;
+        DropIndicator.Visibility = Visibility.Collapsed;
+        ApplyRestLayout();
+        EnsureRenderLoop();
     }
 
     private void OnIconMouseMove(object sender, MouseEventArgs e)
@@ -1486,6 +1665,10 @@ public partial class DockWindow : Window
     private void OnIconMouseUp(object sender, MouseButtonEventArgs e)
     {
         if (_dragSlot == null) return;
+        // Unhook the interruption guard BEFORE releasing capture, otherwise the
+        // ReleaseMouseCapture call itself fires LostMouseCapture and cancels the
+        // completed drag before the drop is processed below.
+        _dragSlot.Element.LostMouseCapture -= OnDragLostCapture;
         _dragSlot.Element.ReleaseMouseCapture();
 
         if (_dragging)
@@ -1801,7 +1984,10 @@ public partial class DockWindow : Window
             AppLauncher.Launch(adminItem);
         });
         Add("Item_OpenLocation", () => AppLauncher.OpenFolder(item));
-        Add("Item_Properties", () => OpenProperties(item));
+        // Deferred like ChangeIconDialog: the open context menu holds the mouse
+        // capture, and a modal dialog opened on top of it never receives clicks.
+        Add("Item_Properties", () => Dispatcher.BeginInvoke(
+            new Action(() => OpenProperties(item)), DispatcherPriority.ApplicationIdle));
         // Defer until the context menu has fully closed: while the menu popup is
         // open it holds the mouse capture, and a modal dialog opened on top of it
         // never receives the clicks (it appears but nothing is selectable). Opening
@@ -1949,9 +2135,20 @@ public partial class DockWindow : Window
 
     private void ShowAbout()
     {
-        MessageBox.Show(this,
-            L.Current.Get("About_Text") + "\n\n" + L.Current.Get("About_AIStatement"),
-            L.Current.Get("About"), MessageBoxButton.OK, MessageBoxImage.Information);
+        // The version is read from the running assembly instead of being typed into
+        // the localized string: the About dialog can no longer drift from the version
+        // stamped in the project file / changelog.
+        string version = typeof(DockWindow).Assembly.GetName().Version?.ToString() ?? "0.0.0.0";
+        string text = string.Format(L.Current.Get("About_Text"), version)
+                    + "\n\n" + L.Current.Get("About_AIStatement");
+        string title = L.Current.Get("About");
+        // The tray can raise this while the dock is hidden (auto-hide or
+        // Mostra/Nascondi): a message box owned by an invisible, non-activating
+        // tool window would be unclickable, so fall back to an unowned dialog.
+        if (IsVisible)
+            MessageBox.Show(this, text, title, MessageBoxButton.OK, MessageBoxImage.Information);
+        else
+            MessageBox.Show(text, title, MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     // ------------------------------------------------------------------
@@ -1962,6 +2159,8 @@ public partial class DockWindow : Window
     {
         // Each mode owns the topmost band, so any hover lift is forgotten here.
         _hoverTopmost = false;
+        _lifted = false;
+        _liftWatch?.Stop();
         var mode = _vm.Settings.DisplayMode;
         switch (mode)
         {
@@ -2008,13 +2207,16 @@ public partial class DockWindow : Window
             if (fg == IntPtr.Zero || fg == new WindowInteropHelper(this).Handle) return;
             if (!NativeMethods.GetWindowRect(fg, out var rect)) return;
 
-            double dpi = GetDpi();
+            // Compare against the visible bar, not the window rect: the window is much
+            // longer/thicker than the bar, and a window that only covers the invisible
+            // margin must not hide the dock.
+            var band = GetVisibleBarScreenRect();
             var dockRect = new NativeMethods.RECT
             {
-                Left = (int)(Left * dpi / 96.0),
-                Top = (int)(Top * dpi / 96.0),
-                Right = (int)((Left + Width) * dpi / 96.0),
-                Bottom = (int)((Top + Height) * dpi / 96.0)
+                Left = (int)Math.Round(band.Left),
+                Top = (int)Math.Round(band.Top),
+                Right = (int)Math.Round(band.Right),
+                Bottom = (int)Math.Round(band.Bottom)
             };
 
             bool intersects = !(rect.Right < dockRect.Left || rect.Left > dockRect.Right ||
@@ -2077,42 +2279,257 @@ public partial class DockWindow : Window
     {
         if (_menuOpen) return;
 
-        RaiseForHover(pt);
+        // The low-level hook runs on the thread that installed it (the UI thread),
+        // but the yield/hover checks make Win32 calls (GetForegroundWindow,
+        // GetWindowRect) and layout/DPI queries. Keep them OFF the hook path: a
+        // slow handler there adds input latency for every application and can get
+        // the hook silently dropped by Windows (LowLevelHooksTimeout). Marshal all
+        // of it to a normal dispatcher frame.
+        Dispatcher.BeginInvoke(() =>
+        {
+            // Safety net for the click-through margin: pixels clipped out of the hit
+            // surface stop delivering mouse input to the dock, so WPF can miss the
+            // MouseLeave that would end the hover. If the cursor is outside the window
+            // rect the hover is definitively over, and the magnification wave must be
+            // allowed to fade out instead of freezing on the last known position.
+            if (_pointerActive)
+            {
+                var (scale, wl, wt) = ScreenOrigin();
+                if (!(pt.x >= wl && pt.x < wl + Width * scale && pt.y >= wt && pt.y < wt + Height * scale))
+                {
+                    _pointerActive = false;
+                    EnsureRenderLoop();
+                }
+            }
 
-        if (_vm.Settings.DisplayMode != DisplayMode.AutoHide) return;
+            CheckForegroundYield();
+            RaiseForHover(pt);
+            if (_vm.Settings.DisplayMode == DisplayMode.AutoHide)
+                EvaluateAutoHide(pt.x, pt.y);
+        });
+    }
 
-        // The low-level hook runs on the thread that installed it (the UI
-        // thread), but marshal anyway to be safe.
-        Dispatcher.BeginInvoke(() => EvaluateAutoHide(pt.x, pt.y));
+    /// <summary>
+    /// A click anywhere on the screen, from the low-level mouse hook. While the dock is
+    /// lifted this is the decisive signal that the user moved on to another window: the
+    /// foreground frequently does NOT change (the dock never activates, so the window the
+    /// user clicks was already the foreground one), so watching foreground changes alone
+    /// never hands the front back and the lifted dock keeps covering the app window.
+    /// </summary>
+    private void OnGlobalMouseClicked(NativeMethods.POINT pt)
+    {
+        if (!_lifted || _menuOpen) return;
+        // Same rule as the cursor stream: no Win32 work on the hook path.
+        Dispatcher.BeginInvoke(() => YieldToClickedWindow(pt));
+    }
+
+    private void YieldToClickedWindow(NativeMethods.POINT pt)
+    {
+        if (!_lifted) return;   // the display mode may have changed while this was queued
+
+        IntPtr hit = NativeMethods.WindowFromPoint(pt);
+        if (hit == IntPtr.Zero) return;
+        IntPtr root = WindowService.TopLevelRoot(hit);
+
+        IntPtr handle = new WindowInteropHelper(this).Handle;
+        if (root == handle) { Logger.Debug("Yield: the click landed on the dock itself."); return; }
+
+        // Our own popups (context menus, tooltips, drag adorners) are separate top-level
+        // windows of this process: interacting with them keeps the lift.
+        NativeMethods.GetWindowThreadProcessId(root, out uint pid);
+        if (pid == (uint)Environment.ProcessId)
+        {
+            Logger.Debug("Yield: the click landed on one of our own windows.");
+            return;
+        }
+
+        // Yield below the window that was clicked: the foreground may not have caught up
+        // with the click yet when this runs, and a foreground-based target can then pick the
+        // wrong window. Caption-less windows (the desktop shell, a fullscreen game) are left
+        // to the generic path so the dock is never pushed behind the wallpaper.
+        bool hasCaption = (NativeMethods.GetWindowLongPtr(root, NativeMethods.GWL_STYLE).ToInt64()
+                           & NativeMethods.WS_CAPTION) != 0;
+        Logger.Debug($"Yield: click on hwnd={root} (hit={hit}, pid={pid}, caption={hasCaption}).");
+        DropLift(hasCaption ? root : IntPtr.Zero);
+        Logger.Info("Dock yielded: the click landed on another window.");
     }
 
     private bool _hoverTopmost;
+    /// <summary>True while the dock has been lifted above its resting z-order (click lift).</summary>
+    private bool _lifted;
+    /// <summary>Last foreground window seen by the yield check, to detect foreground changes.</summary>
+    private IntPtr _lastFg = IntPtr.Zero;
 
     /// <summary>
-    /// The visible bar band in physical screen pixels: the strip of the window the
-    /// bar actually occupies. The window is thicker than the bar (inner headroom for
-    /// magnification, reflection and labels), so hit-tests that must follow the
-    /// visible bar — the hover lift and the click-through region — use this rect
-    /// instead of the whole window rect. Falls back to the full window rect when
-    /// the band is not known yet (empty dock).
+    /// The bar rectangle the dock can actually own, in window DIP coordinates: the
+    /// rectangle the background shape painted on the current frame, or — when no shape
+    /// is painted — the icon row (rest geometry unioned with the slot spans of the
+    /// CURRENT animation frame, plus the bar padding) crossed with the visible band.
+    /// Null when nothing is laid out.
+    /// This is the single source of truth for the visible area: the hit-surface clip,
+    /// the click-through hit-test, the hover lift and the yield/overlap checks all read
+    /// it. They used to disagree — the clip followed the magnified row while the hover
+    /// check used the rest band — and that made a click on a magnified icon lift the
+    /// dock only for the next cursor move to undo the lift, which is exactly the
+    /// "sometimes it comes to the front, sometimes it does not" symptom.
     /// </summary>
+    private Rect? VisibleBarRectDip()
+    {
+        // A shape that paints a surface owns exactly the surface it painted.
+        if (BarSurface.Visibility == Visibility.Visible)
+            return _hasDrawnBar && _drawnBarRect.Width > 0 && _drawnBarRect.Height > 0
+                ? _drawnBarRect
+                : (Rect?)null;
+
+        if (_maxBand <= 0) return null;
+
+        // Across the axis: the visible band, without the click-through reflection strip.
+        var (crossStart, crossEnd) = GetBarCrossSpan(includeReflection: false);
+        if (crossEnd <= crossStart) return null;
+
+        // Along the axis: the rest row is always owned; the engine spans add what the
+        // icons have grown to on this frame. Before the engine has run its centers are
+        // all 0, so it must never be the only source. The spans come from the layout
+        // data, never from the arranged visuals: this also runs right after a rebuild,
+        // when ActualWidth of the new elements is still 0 and a bounds-based span would
+        // collapse onto the first element only.
+        double lo = _restOrigin, hi = _restOrigin + _restTotal;
+        var scales = _engine.Scales;
+        var centers = _engine.Centers;
+        if (_slots.Count > 0 && _engine.Activation > 0
+            && scales.Count == _slots.Count && centers.Count == _slots.Count)
+        {
+            for (int i = 0; i < _slots.Count; i++)
+            {
+                double ext = _isHorizontal ? _slots[i].BaseSize : CrossExtent(_slots[i].Element);
+                if (ext <= 0) ext = _slots[i].BaseSize;
+                var (a, b) = BarGeometryCalculator.AxisSpan(centers[i], ext, scales[i]);
+                lo = Math.Min(lo, a);
+                hi = Math.Max(hi, b);
+            }
+        }
+
+        var pad = ResolveBarPadding();
+        lo = Math.Max(0, lo - pad.Start);
+        hi = Math.Min(_axisLength, hi + pad.End);
+        if (hi <= lo) return null;
+
+        return _isHorizontal
+            ? new Rect(lo, crossStart, hi - lo, crossEnd - crossStart)
+            : new Rect(crossStart, lo, crossEnd - crossStart, hi - lo);
+    }
+
+    /// <summary>
+    /// <see cref="VisibleBarRectDip"/> in physical screen pixels. Falls back to the
+    /// cached rest band while nothing is laid out, so the checks stay sane during
+    /// startup.
+    /// </summary>
+    private Rect GetVisibleBarScreenRect()
+    {
+        var dip = VisibleBarRectDip();
+        return dip.HasValue ? ToScreenPixels(dip.Value) : GetBarBandScreenRect();
+    }
+
+    /// <summary>
+    /// Rectangle painted by the shape builder in window DIP coordinates, plus the flag
+    /// saying whether anything is painted at all. Written by <see cref="RenderShape"/>
+    /// on the rest pass and on every animation frame, so it is always exactly what the
+    /// user sees on screen.
+    /// </summary>
+    private bool _hasDrawnBar;
+    private Rect _drawnBarRect;
+
+    // Cached hit-test band (physical screen pixels). WM_NCHITTEST fires on every
+    // mouse move over the window rect, and computing the band means a DPI query +
+    // cross-span math; the result only changes when the window moves/resizes or the
+    // layout is rebuilt, so cache it and invalidate on those events.
+    private bool _bandCacheValid;
+    private Rect _bandCache;
+
+    // Cached window origin + DPI scale (physical pixels): PresentationSource.FromVisual
+    // walks the visual tree, so it must not run on every hit-test.
+    private bool _screenCacheValid;
+    private double _screenScale = 1, _screenLeftPx, _screenTopPx;
+
+    private void InvalidateBandCache()
+    {
+        _bandCacheValid = false;
+        _screenCacheValid = false;
+    }
+
+    private (double Scale, double LeftPx, double TopPx) ScreenOrigin()
+    {
+        if (!_screenCacheValid)
+        {
+            _screenScale = GetDpi() / 96.0;
+            _screenLeftPx = Left * _screenScale;
+            _screenTopPx = Top * _screenScale;
+            _screenCacheValid = true;
+        }
+        return (_screenScale, _screenLeftPx, _screenTopPx);
+    }
+
+    /// <summary>Converts a rectangle in window DIP coordinates to screen pixels.</summary>
+    private Rect ToScreenPixels(Rect dip)
+    {
+        var (scale, left, top) = ScreenOrigin();
+        return new Rect(left + dip.X * scale, top + dip.Y * scale, dip.Width * scale, dip.Height * scale);
+    }
+
     private Rect GetBarBandScreenRect()
     {
-        double scale = GetDpi() / 96.0;
-        double left = Left * scale, top = Top * scale;
-        double right = left + Width * scale, bottom = top + Height * scale;
+        if (!_bandCacheValid)
+        {
+            _bandCache = ComputeBarBandScreenRect();
+            _bandCacheValid = true;
+        }
+        return _bandCache;
+    }
+
+    /// <summary>
+    /// Along-axis span of the bar at rest: the icon row plus the bar padding, clamped
+    /// to the window. The window itself is sized for the magnified row
+    /// (<see cref="_maxTotal"/> plus margins), so without this the hit-test band would
+    /// stretch over the empty window length beside the bar and swallow clicks that
+    /// belong to the window behind the dock.
+    /// </summary>
+    private (double Start, double End) GetRestAxisSpan()
+    {
+        if (_slots.Count == 0) return (0, _axisLength);
+        var pad = ResolveBarPadding();
+        double start = Math.Max(0, _restOrigin - pad.Start);
+        double end = Math.Min(_axisLength, _restOrigin + _restTotal + pad.End);
+        return end > start ? (start, end) : (0, _axisLength);
+    }
+
+    private Rect ComputeBarBandScreenRect()
+    {
+        var (scale, leftPx, topPx) = ScreenOrigin();
+        double left = leftPx, top = topPx;
+        double right = leftPx + Width * scale, bottom = topPx + Height * scale;
         if (_maxBand > 0)
         {
-            var (crossStart, crossEnd) = GetBarCrossSpan();
+            // Hit-testing follows the visible icon strip on BOTH axes: the reflection
+            // strip and the inner headroom are click-through across the bar, and the
+            // empty window length beside it is click-through along the bar, so windows
+            // behind the dock (e.g. a title bar next to or below it) can still be
+            // grabbed and focused. Shapes that paint a surface own their painted
+            // rectangle instead (see IsDockOwnedPixel / GetVisibleBarScreenRect).
+            var (crossStart, crossEnd) = GetBarCrossSpan(includeReflection: false);
+            var (axisStart, axisEnd) = GetRestAxisSpan();
             if (_isHorizontal)
             {
-                top = (Top + crossStart) * scale;
-                bottom = (Top + crossEnd) * scale;
+                left = leftPx + axisStart * scale;
+                right = leftPx + axisEnd * scale;
+                top = topPx + crossStart * scale;
+                bottom = topPx + crossEnd * scale;
             }
             else
             {
-                left = (Left + crossStart) * scale;
-                right = (Left + crossEnd) * scale;
+                top = topPx + axisStart * scale;
+                bottom = topPx + axisEnd * scale;
+                left = leftPx + crossStart * scale;
+                right = leftPx + crossEnd * scale;
             }
         }
         return new Rect(left, top, right - left, bottom - top);
@@ -2128,17 +2545,22 @@ public partial class DockWindow : Window
     {
         if (_vm.Settings.DisplayMode != DisplayMode.AlwaysVisible) return;
         if (!_autoHideVisible || _dragging) return;
+        DropLiftIfPointerLeftBar(pt);
+    }
 
-        // Hit-test against the visible bar band, not the whole window rect: the
-        // window is thicker than the bar (inner headroom for magnification,
-        // reflection and labels), and that headroom is click-through, so leaving
-        // it must not count as leaving the dock.
-        if (_hoverTopmost && !GetBarBandScreenRect().Contains(pt.x, pt.y))
+    /// <summary>
+    /// Hands the topmost band back once the pointer is outside the visible bar. Hit-test
+    /// against the visible bar, not the whole window rect: the window is longer and
+    /// thicker than the bar (it reserves room for the magnified row and for the
+    /// reflection/labels), and that margin is click-through, so leaving it must not count
+    /// as leaving the dock. Driven both by the cursor hook and by <see cref="LiftWatchTick"/>.
+    /// </summary>
+    private void DropLiftIfPointerLeftBar(NativeMethods.POINT pt)
+    {
+        if (_hoverTopmost && !GetVisibleBarScreenRect().Contains(pt.x, pt.y))
         {
-            // Pointer left the visible band: give the topmost band back.
-            IntPtr handle = new WindowInteropHelper(this).Handle;
-            if (handle != IntPtr.Zero) WindowService.SetTopmost(handle, false);
-            _hoverTopmost = false;
+            DropLift();
+            Logger.Info("Dock yielded: the pointer left the bar.");
         }
     }
 
@@ -2170,10 +2592,194 @@ public partial class DockWindow : Window
         // over whatever is on top; it is undone as soon as the pointer leaves.
         bool aboveTopmost = _vm.Settings.LiftAboveTopmost;
         WindowService.RaiseToTop(hwnd, aboveTopmost);
-        _hoverTopmost = aboveTopmost;
+        // The flag means "this lift is temporary": it is handed back as soon as the
+        // pointer leaves the visible bar, whether or not the lift went into the topmost
+        // band. Keeping it tied to aboveTopmost left a plain lift in place forever when
+        // the option was off, so the next click could not re-assert anything.
+        _hoverTopmost = true;
+        _lifted = true;
+        _liftedAt = DateTime.UtcNow;
+        // Anchor the yield check to the foreground at lift time: without this the
+        // first cursor move after the lift sees a stale _lastFg (from before the
+        // lift) and immediately undoes the lift the click just applied.
+        _lastFg = NativeMethods.GetForegroundWindow();
+        StartLiftWatch();
         Logger.Info(aboveTopmost
             ? "Dock lifted above the always-on-top window covering it (click reached the dock)."
             : "Dock lifted above the window covering it (click reached the dock).");
+    }
+
+    // While the dock is lifted, a timer re-checks what can end the lift: the pointer
+    // leaving the visible bar, and a foreground change. The low-level hooks cannot be the
+    // only source: a non-elevated process does not receive hook events for input that
+    // lands on an elevated window (Task Manager runs as administrator), so with such a
+    // window in front the hook path never reports the pointer leaving the bar and the
+    // lift is never released — the reported "the app does not come back to the front".
+    // GetCursorPos and GetForegroundWindow are plain reads and work across integrity
+    // levels, so the timer covers what the hook cannot see.
+    private DispatcherTimer? _liftWatch;
+
+    private void StartLiftWatch()
+    {
+        _liftWatch ??= CreateLiftWatch();
+        if (!_liftWatch.IsEnabled) _liftWatch.Start();
+    }
+
+    private DispatcherTimer CreateLiftWatch()
+    {
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+        timer.Tick += (_, _) => LiftWatchTick();
+        return timer;
+    }
+
+    private void LiftWatchTick()
+    {
+        if (!_lifted) { _liftWatch?.Stop(); return; }
+        if (_menuOpen) return;   // the pointer is over the menu, not over the bar
+        if (NativeMethods.GetCursorPos(out var pt)) DropLiftIfPointerLeftBar(pt);
+        CheckForegroundYield();
+    }
+
+    /// <summary>
+    /// In "Always visible" mode the dock must yield to a covering app window: once the
+    /// user activates a window that overlaps the visible bar, the dock drops its lift and
+    /// is placed <em>below</em> that window so the window can take focus even in the
+    /// overlapping zone (user request: "la barra deve cedere il passo"). Without this the
+    /// lifted dock sits at the top of the normal band and keeps swallowing clicks there.
+    /// Driven both by the global cursor stream and by <see cref="LiftWatchTick"/>, so a
+    /// foreground change is noticed even when the pointer never moves.
+    /// </summary>
+    private void CheckForegroundYield()
+    {
+        if (_vm.Settings.DisplayMode != DisplayMode.AlwaysVisible) return;
+        if (!_lifted) return;
+
+        IntPtr fg = NativeMethods.GetForegroundWindow();
+        if (fg == _lastFg) return;   // only react to an actual foreground change
+        _lastFg = fg;
+
+        IntPtr handle = new WindowInteropHelper(this).Handle;
+        if (fg == IntPtr.Zero || fg == handle) return;
+
+        // A click on the dock can itself change the foreground (launching or raising an
+        // app), and that must not undo the lift the very same click applied: without the
+        // grace period "click the bar, the bar comes to the front" is a race the user
+        // loses half of the time.
+        if ((DateTime.UtcNow - _liftedAt).TotalMilliseconds < LiftGraceMs) return;
+
+        if (!WindowOverlapsBand(fg)) return;
+
+        DropLift(below: fg);
+        Logger.Info("Dock yielded to the covering foreground window (placed below it).");
+    }
+
+    // Moment of the last click lift and how long a foreground change right after it is
+    // treated as caused by that click.
+    private DateTime _liftedAt;
+    private const int LiftGraceMs = 500;
+
+    /// <summary>True if <paramref name="hwnd"/>'s window rect intersects the visible bar.</summary>
+    private bool WindowOverlapsBand(IntPtr hwnd)
+    {
+        if (!NativeMethods.GetWindowRect(hwnd, out var r)) return false;
+        var band = GetVisibleBarScreenRect();
+        return !(r.Right <= band.Left || r.Left >= band.Right ||
+                 r.Bottom <= band.Top || r.Top >= band.Bottom);
+    }
+
+    /// <summary>
+    /// Drops the click lift. When <paramref name="below"/> is given the dock is placed just
+    /// below that window (so it no longer blocks it); otherwise it simply leaves the topmost
+    /// band.
+    /// </summary>
+    private void DropLift(IntPtr below = default)
+    {
+        _lifted = false;
+        _hoverTopmost = false;
+        _liftWatch?.Stop();
+        IntPtr handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero) return;
+
+        // Leaving the topmost band must be explicit: inserting below a non-topmost window
+        // does NOT clear WS_EX_TOPMOST, which would leave the dock above every window with
+        // nothing left to undo it. HWND_NOTOPMOST alone, on the other hand, puts the dock at
+        // the TOP of the normal band — above the window the user has just clicked — so the
+        // bar keeps covering the app window and swallows its clicks: that is the reported
+        // "the app does not come back to the front".
+        WindowService.SetTopmost(handle, false);
+
+        bool covered = AnyWindowOverBar();
+        Logger.Debug($"DropLift: target={below} covered={covered} topmostAfter={IsTopmostWindow(handle)}");
+
+        if (below != IntPtr.Zero && below != handle && !IsTopmostWindow(below))
+        {
+            // Explicit target (the window the user clicked): sit just below it, then verify.
+            NativeMethods.SetWindowPos(handle, below, 0, 0, 0, 0, SwpZOrder);
+            if (!IsBelow(handle, below))
+            {
+                // The insertion can be refused: the target belongs to a higher-integrity
+                // process (Task Manager runs as administrator) or it vanished in between.
+                // Moving to the bottom of the z-order references no other window, so it is
+                // always accepted and still hands the front back.
+                NativeMethods.SetWindowPos(handle, NativeMethods.HWND_BOTTOM, 0, 0, 0, 0, SwpZOrder);
+                Logger.Info("Dock: inserting below the target window failed, moved to the bottom of the z-order instead.");
+            }
+        }
+        else if (covered)
+        {
+            // No usable single target, but the bar visually covers other windows: go under
+            // all of them. Picking one window to sit below is not enough — the bar would
+            // still be on top of the app windows underneath it.
+            NativeMethods.SetWindowPos(handle, NativeMethods.HWND_BOTTOM, 0, 0, 0, 0, SwpZOrder);
+        }
+    }
+
+    private const uint SwpZOrder = NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE
+        | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER;
+
+    /// <summary>
+    /// True when <paramref name="hwnd"/> sits below <paramref name="other"/> in the
+    /// z-order: walking up the z-order from the window has to reach it.
+    /// </summary>
+    private static bool IsBelow(IntPtr hwnd, IntPtr other)
+    {
+        IntPtr cur = hwnd;
+        for (int i = 0; i < 500 && cur != IntPtr.Zero; i++)
+        {
+            cur = NativeMethods.GetWindow(cur, NativeMethods.GW_HWNDPREV);
+            if (cur == other) return true;
+        }
+        return false;
+    }
+
+    private static bool IsTopmostWindow(IntPtr hwnd)
+    {
+        long ex = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+        return (ex & NativeMethods.WS_EX_TOPMOST) != 0;
+    }
+
+    /// <summary>
+    /// True when a window that is not ours, is visible, is not itself always-on-top and
+    /// overlaps the visible bar exists: exactly the situation in which the dock, having just
+    /// left the topmost band, would still sit on top of something the user can see and click.
+    /// Always-on-top windows are skipped because leaving the topmost band already puts the
+    /// dock below them. EnumWindows is used because it visits top-level windows in z-order
+    /// (GetWindow from HWND_TOP is not usable: it returns NULL).
+    /// </summary>
+    private bool AnyWindowOverBar()
+    {
+        IntPtr handle = new WindowInteropHelper(this).Handle;
+        bool found = false;
+        NativeMethods.EnumWindows((IntPtr hWnd, IntPtr _) =>
+        {
+            if (hWnd == handle) return true;
+            if (!NativeMethods.IsWindowVisible(hWnd)) return true;
+            if (IsTopmostWindow(hWnd)) return true;
+            if (!WindowOverlapsBand(hWnd)) return true;
+            found = true;
+            return false;
+        }, IntPtr.Zero);
+        return found;
     }
 
     private void EvaluateAutoHide(int px, int py)
@@ -2425,6 +3031,23 @@ public partial class DockWindow : Window
 
     private void OnThemeChanged()
     {
+        var newTheme = _vm.ActiveTheme;
+
+        // The reflection image and the label TextBlock are created in the
+        // IconVisual constructor only when the theme uses them; ApplyTheme can
+        // recolour and resize them but cannot add or remove those rows. So when
+        // the new theme turns reflection or labels on/off relative to what each
+        // icon was built with, fall back to a full rebuild instead of a live
+        // ApplyTheme (otherwise the mirror strip / labels silently never appear).
+        bool structural = _slots.Any(s => s.Icon != null && s.Icon.Theme != null &&
+            (s.Icon.Theme.ReflectionEnabled != newTheme.ReflectionEnabled ||
+             s.Icon.Theme.LabelsVisible != newTheme.LabelsVisible));
+        if (structural)
+        {
+            OnItemsChanged();
+            return;
+        }
+
         // Live theme update without rebuild.
         foreach (var slot in _slots)
         {
@@ -2469,6 +3092,8 @@ public partial class DockWindow : Window
         {
             BarSurface.SetDrawing(null);
             BarSurface.Visibility = Visibility.Collapsed;
+            _hasDrawnBar = false;   // nothing painted → the dock owns no plate area
+            UpdateHitClip();        // fall back to the row itself
             return;
         }
 
@@ -2478,6 +3103,9 @@ public partial class DockWindow : Window
             UpdateAdaptiveBar();
         else
             UpdateBarGeometry();
+
+        // The painted rectangle is the owned area: refresh the hit clip with it.
+        UpdateHitClip();
     }
 
     /// <summary>
@@ -2500,6 +3128,11 @@ public partial class DockWindow : Window
     /// </summary>
     private void RenderShape(BarGeometryCalculator.BarRect rect, IReadOnlyList<(double Start, double End)> slotSpans)
     {
+        // Remember exactly what was painted: this rectangle is the dock's visible area
+        // and is the only region the dock owns for hit-testing and z-order.
+        _drawnBarRect = new Rect(rect.Left, rect.Top, rect.Width, rect.Height);
+        _hasDrawnBar = rect.Width > 0 && rect.Height > 0;
+
         var (bandStart, bandEnd) = BandCrossSpan();
         var drawing = ShapeGeometryBuilder.Build(new ShapeGeometryBuilder.BuildInput
         {
@@ -2576,14 +3209,14 @@ public partial class DockWindow : Window
         {
             BarSurface.SetDrawing(null);
             BarSurface.Visibility = Visibility.Collapsed;
+            _hasDrawnBar = false;
             return;
         }
 
-        var padding = ResolveBarPadding();
-
-        // Along-axis: the rest icon row plus padding.
-        double axisStart = Math.Max(0, _restOrigin - padding.Start);
-        double axisEnd = Math.Min(_axisLength, _restOrigin + _restTotal + padding.End);
+        // Along-axis: the rest icon row plus padding — deliberately the same span the
+        // hit-test band uses (GetRestAxisSpan), so what gets drawn and what the dock
+        // claims as its own area can never diverge.
+        var (axisStart, axisEnd) = GetRestAxisSpan();
 
         // Cross-axis: the widest slot's visible content band (icon pedestal or widget
         // drawing area) plus the mirror strip below it, so the bar hugs the icons and
@@ -2699,7 +3332,6 @@ public partial class DockWindow : Window
         if (!_loaded) return;
         // Re-evaluate the fit-to-screen shrink from scratch on any settings change.
         _iconScale = 1.0;
-        _fitAdjusted = false;
         BuildVisuals();
         // Position first so the adaptive bar geometry is computed against the final
         // window size/orientation; otherwise the bar is stale (and looks missing)
@@ -2711,6 +3343,14 @@ public partial class DockWindow : Window
         ApplyBarTheme();
         EnsureRenderLoop();
         ApplyDisplayMode();
+        // The overlap/fullscreen watchdogs must match the current settings: at
+        // runtime the mode or the fullscreen option can change, and the timer set
+        // from startup would be missing (new mode) or wrongly running (old mode).
+        _overlapTimer?.Stop();
+        _overlapTimer = null;
+        _fullscreenTimer?.Stop();
+        _fullscreenTimer = null;
+        StartTimers();
         SyncCursorHook();
         if (!_vm.Settings.DiagnosticMode) DiagBorder.Visibility = Visibility.Collapsed;
     }

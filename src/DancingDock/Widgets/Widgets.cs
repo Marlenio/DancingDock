@@ -39,6 +39,13 @@ public abstract class WidgetVisual : FrameworkElement
         Width = size;
         Height = size;
         RenderTransform = new TransformGroup { Children = { _scaleTransform } };
+        // High-quality (Fant) image scaling so a large icon downscaled to the small
+        // resting size stays smooth instead of showing jagged/broken edges.
+        RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.Fant);
+        // Safety net: if the widget leaves the visual tree without an explicit
+        // StopTimer (a rebuild path, for instance), stop the polling timer so it
+        // cannot leak and keep the widget, its bitmaps and its WMI/disk queries alive.
+        Unloaded += (_, _) => StopTimer();
         RefreshAppearance();
     }
 
@@ -99,7 +106,7 @@ public abstract class WidgetVisual : FrameworkElement
     protected Brush? ResolveAccentBrush()
     {
         var color = ResolveAccentColor();
-        return color.HasValue ? new SolidColorBrush(color.Value) : null;
+        return color.HasValue ? Frozen(color.Value) : null;
     }
 
     public void StartTimer()
@@ -295,6 +302,16 @@ public abstract class WidgetVisual : FrameworkElement
     /// </summary>
     protected void RebuildReflectionBitmap()
     {
+        // Nothing to mirror when the theme has no reflection: skip the two
+        // offscreen renders (RenderTargetBitmap is the most expensive part of
+        // every timer tick). DrawWidgetReflection re-schedules a build the moment
+        // a theme with reflection is applied.
+        if (Theme == null || !Theme.ReflectionEnabled)
+        {
+            _reflectionBitmap = null;
+            return;
+        }
+
         try
         {
             int px = Math.Max(1, (int)Math.Ceiling(WidgetSize));
@@ -302,6 +319,7 @@ public abstract class WidgetVisual : FrameworkElement
 
             // Draw the content into an offscreen visual, then rasterise it.
             var content = new DrawingVisual();
+            RenderOptions.SetBitmapScalingMode(content, BitmapScalingMode.Fant);
             using (var cdc = content.RenderOpen())
             {
                 RenderContent(cdc);
@@ -383,17 +401,17 @@ public abstract class WidgetVisual : FrameworkElement
     }
 
     /// <summary>Draws <paramref name="icon"/> inside <paramref name="box"/>, preserving aspect ratio.</summary>
-    private static void DrawIconFitted(DrawingContext dc, ImageSource icon, Rect box)
+    protected static void DrawIconFitted(DrawingContext dc, ImageSource icon, Rect box)
     {
         double iw = icon.Width, ih = icon.Height;
-        if (double.IsInfinity(iw) || double.IsInfinity(ih) || iw <= 0 || ih <= 0)
+        Rect dest = box;
+        if (!(double.IsInfinity(iw) || double.IsInfinity(ih) || iw <= 0 || ih <= 0))
         {
-            dc.DrawImage(icon, box);
-            return;
+            double scale = Math.Min(box.Width / iw, box.Height / ih);
+            double w = iw * scale, h = ih * scale;
+            dest = new Rect(box.X + (box.Width - w) / 2, box.Y + (box.Height - h) / 2, w, h);
         }
-        double scale = Math.Min(box.Width / iw, box.Height / ih);
-        double w = iw * scale, h = ih * scale;
-        dc.DrawImage(icon, new Rect(box.X + (box.Width - w) / 2, box.Y + (box.Height - h) / 2, w, h));
+        dc.DrawImage(icon, dest);
     }
 
     /// <summary>
@@ -407,15 +425,20 @@ public abstract class WidgetVisual : FrameworkElement
         // app-icon pedestal (the dock anchors both elements to the same cross-axis
         // offset). The gauge keeps its 56px design size but is centred, not pinned
         // to the top-left corner.
-        double gauge = Math.Min(56, size - 4);
+        double gauge = Math.Max(16, Math.Min(56, size - 4));
         double m = (size - gauge) / 2;
         var rect = new Rect(m, m, gauge, gauge);
         double stroke = 6;
         var center = new Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
-        double radius = rect.Width / 2 - stroke;
+        // Keep the radius positive even at very small icon sizes (fit-to-screen
+        // can shrink the widgets well below the 56px design size); a negative
+        // radius makes DrawEllipse/ArcTo throw every tick.
+        double radius = Math.Max(1, rect.Width / 2 - stroke);
 
         // Track
-        dc.DrawEllipse(null, new Pen(TrackBrush, stroke), center, radius, radius);
+        var trackPen = new Pen(TrackBrush, stroke);
+        trackPen.Freeze();
+        dc.DrawEllipse(null, trackPen, center, radius, radius);
 
         // Value arc (270 degrees sweep starting at 135°). The figure must START on the
         // circle itself (at startAngle), not at the centre — otherwise the pen draws a
@@ -424,8 +447,8 @@ public abstract class WidgetVisual : FrameworkElement
         // Danger state honours the user's indicator colour when set (spec §12.2).
         var dangerColor = ResolveIndicatorColor() ?? Color.FromRgb(0xE0, 0x5A, 0x5A);
         var brush = danger
-            ? new SolidColorBrush(dangerColor)
-            : (accent.HasValue ? new SolidColorBrush(accent.Value) : AccentBrush);
+            ? Frozen(dangerColor)
+            : (accent.HasValue ? Frozen(accent.Value) : AccentBrush);
         var pts = new StreamGeometry();
         using (var ctx = pts.Open())
         {
@@ -436,7 +459,9 @@ public abstract class WidgetVisual : FrameworkElement
                 0, sweep > 180, SweepDirection.Clockwise, true, false);
         }
         pts.Freeze();
-        dc.DrawGeometry(null, new Pen(brush, stroke) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }, pts);
+        var valuePen = new Pen(brush, stroke) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+        valuePen.Freeze();
+        dc.DrawGeometry(null, valuePen, pts);
 
         // Percentage text — drawn with the same brush as the value arc, so the
         // widget's foreground colour also colours the readout (user request).
@@ -491,8 +516,32 @@ public abstract class WidgetVisual : FrameworkElement
     // colour (DockItem.WidgetTextColor, spec §12.2) overrides it everywhere text
     // is drawn without touching each widget's render code.
     protected Brush TextBrush => ResolveBrush(Item?.WidgetTextColor, Color.FromRgb(0xE8, 0xEC, 0xF2));
-    protected static Brush AccentBrush => new SolidColorBrush(Color.FromRgb(0x5A, 0xB8, 0x7C));
-    protected static Brush TrackBrush => new SolidColorBrush(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF));
+    // Frozen, shared brushes: these were properties that allocated a fresh
+    // SolidColorBrush on every render pass (every timer tick and animation frame).
+    protected static readonly Brush AccentBrush = Freeze(Color.FromRgb(0x5A, 0xB8, 0x7C));
+    protected static readonly Brush TrackBrush = Freeze(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF));
+
+    private static SolidColorBrush Freeze(Color c)
+    {
+        var b = new SolidColorBrush(c);
+        b.Freeze();
+        return b;
+    }
+
+    // Small shared cache of frozen brushes keyed by colour, so per-frame colour
+    // brushes (gauge arcs, accents) are allocated once and reused across widgets
+    // and frames. Frozen brushes are immutable and safe to share.
+    private static readonly Dictionary<Color, SolidColorBrush> _brushCache = new();
+    protected static Brush Frozen(Color c)
+    {
+        if (!_brushCache.TryGetValue(c, out var b))
+        {
+            b = new SolidColorBrush(c);
+            b.Freeze();
+            _brushCache[c] = b;
+        }
+        return b;
+    }
 
     /// <summary>Parses a hex colour string, falling back to <paramref name="fallback"/> when unset/invalid.</summary>
     protected static Color ResolveColor(string? text, Color fallback)
@@ -503,7 +552,7 @@ public abstract class WidgetVisual : FrameworkElement
     }
 
     private static Brush ResolveBrush(string? text, Color fallback)
-        => new SolidColorBrush(ResolveColor(text, fallback));
+        => Frozen(ResolveColor(text, fallback));
 
     /// <summary>
     /// The "indicator" colour (spec §12.2): used for warning/danger states such as
@@ -558,11 +607,14 @@ public class CpuWidget : WidgetVisual
 
             if (_initialized)
             {
-                ulong dIdle = i - _lastIdle;
-                ulong dKernel = k - _lastKernel;
-                ulong dUser = u - _lastUser;
+                // A FILETIME counter can reset (or its Int64 form can be negative):
+                // an unsigned subtraction would wrap to an astronomically large
+                // delta and the gauge would show a meaningless value.
+                ulong dIdle = i >= _lastIdle ? i - _lastIdle : 0;
+                ulong dKernel = k >= _lastKernel ? k - _lastKernel : 0;
+                ulong dUser = u >= _lastUser ? u - _lastUser : 0;
                 ulong total = dKernel + dUser; // kernel time includes idle
-                if (total > 0)
+                if (total > 0 && total >= dIdle)
                     _percent = 100.0 * (total - dIdle) / total;
             }
             _lastIdle = i; _lastKernel = k; _lastUser = u;
@@ -697,8 +749,13 @@ public class NetworkWidget : WidgetVisual
             double dt = (now - _lastTime).TotalSeconds;
             if (_initialized && dt > 0.05)
             {
-                _downKbps = (received - _lastReceived) * 8.0 / dt / 1024.0;
-                _upKbps = (sent - _lastSent) * 8.0 / dt / 1024.0;
+                // The aggregate totals can drop (an interface going down or being
+                // removed, or a counter reset): an unsigned subtraction would wrap
+                // to ~1.8e19 and the widget would briefly show an absurd rate.
+                ulong dRx = received >= _lastReceived ? received - _lastReceived : 0;
+                ulong dTx = sent >= _lastSent ? sent - _lastSent : 0;
+                _downKbps = dRx * 8.0 / dt / 1024.0;
+                _upKbps = dTx * 8.0 / dt / 1024.0;
             }
             _lastReceived = received; _lastSent = sent;
             _lastTime = now;
@@ -713,38 +770,52 @@ public class NetworkWidget : WidgetVisual
 
     protected override void RenderWidget(DrawingContext dc)
     {
-        // Up arrow (green) and down arrow (blue) with rates. Coordinates are laid out
-        // for the icon-sized drawing area so the whole cluster stays inside the widget
-        // (and therefore inside the icon pedestal) instead of clipping at the right edge.
+        // Up arrow (green) and down arrow (blue) with rates. The two rows are
+        // measured, then the whole cluster is centred in the drawing area on both
+        // axes (user request) instead of being pinned to the top-left corner.
+        var ci = System.Globalization.CultureInfo.CurrentCulture;
+        var typeface = new Typeface("Segoe UI");
+        var ftUp = new FormattedText(FormatBytes(_upKbps * 1024 / 8) + "/s",
+            ci, FlowDirection.LeftToRight, typeface, 9, TextBrush, 1.0);
+        var ftDown = new FormattedText(FormatBytes(_downKbps * 1024 / 8) + "/s",
+            ci, FlowDirection.LeftToRight, typeface, 9, TextBrush, 1.0);
+
+        const double arrowW = 12, arrowH = 10, gapArrowText = 4, rowGap = 4, rowH = 14;
+        double textW = Math.Max(ftUp.Width, ftDown.Width);
+        double clusterW = arrowW + gapArrowText + textW;
+        double totalH = rowH * 2 + rowGap;
+        double startX = (WidgetSize - clusterW) / 2;
+        double startY = (WidgetSize - totalH) / 2;
+        double arrowX = startX;
+        double textX = startX + arrowW + gapArrowText;
+
+        // Up row.
+        double upTop = startY;
+        double upArrowY = upTop + (rowH - arrowH) / 2;
         var up = new StreamGeometry();
         using (var c = up.Open())
         {
-            c.BeginFigure(new Point(4, 20), true, true);
-            c.LineTo(new Point(10, 10), true, false);
-            c.LineTo(new Point(16, 20), true, false);
+            c.BeginFigure(new Point(arrowX, upArrowY + arrowH), true, true);
+            c.LineTo(new Point(arrowX + arrowW / 2, upArrowY), true, false);
+            c.LineTo(new Point(arrowX + arrowW, upArrowY + arrowH), true, false);
         }
         up.Freeze();
         dc.DrawGeometry(ResolveAccentBrush() ?? AccentBrush, null, up);
+        dc.DrawText(ftUp, new Point(textX, upTop + (rowH - ftUp.Height) / 2));
 
+        // Down row.
+        double downTop = startY + rowH + rowGap;
+        double downArrowY = downTop + (rowH - arrowH) / 2;
         var down = new StreamGeometry();
         using (var c = down.Open())
         {
-            c.BeginFigure(new Point(4, 34), true, true);
-            c.LineTo(new Point(10, 44), true, false);
-            c.LineTo(new Point(16, 34), true, false);
+            c.BeginFigure(new Point(arrowX, downArrowY), true, true);
+            c.LineTo(new Point(arrowX + arrowW / 2, downArrowY + arrowH), true, false);
+            c.LineTo(new Point(arrowX + arrowW, downArrowY), true, false);
         }
         down.Freeze();
         dc.DrawGeometry(new SolidColorBrush(Color.FromRgb(0x5A, 0x9C, 0xD8)), null, down);
-
-        var ft = new FormattedText(FormatBytes(_downKbps * 1024 / 8) + "/s",
-            System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-            new Typeface("Segoe UI"), 9, TextBrush, 1.0);
-        dc.DrawText(ft, new Point(20, 33));
-
-        var ft2 = new FormattedText(FormatBytes(_upKbps * 1024 / 8) + "/s",
-            System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-            new Typeface("Segoe UI"), 9, TextBrush, 1.0);
-        dc.DrawText(ft2, new Point(20, 12));
+        dc.DrawText(ftDown, new Point(textX, downTop + (rowH - ftDown.Height) / 2));
     }
 }
 
@@ -763,12 +834,12 @@ public class ClockDigitalWidget : WidgetVisual
     /// </summary>
     private (FormattedText Time, FormattedText Date, double TopY, double TotalHeight) BuildTextBlock()
     {
-        // Font sizes scale with the widget drawing area so the clock stays readable
-        // when the dock renders it enlarged (the digital clock is bigger than a
-        // standard icon). The time + date block is centered as a whole.
-        double timeFont = WidgetSize * 0.30;
-        double dateFont = WidgetSize * 0.19;
-        double gap = WidgetSize * 0.06;
+        // Font sizes scale with the widget drawing area; kept modest so the clock
+        // matches the footprint of the other widgets (user request). The time + date
+        // block is centered as a whole.
+        double timeFont = WidgetSize * 0.25;
+        double dateFont = WidgetSize * 0.15;
+        double gap = WidgetSize * 0.05;
 
         // The chosen colour (Properties > Colors) tints both the time and the date;
         // the date keeps a reduced alpha so the time stays the dominant element.
@@ -795,12 +866,18 @@ public class ClockDigitalWidget : WidgetVisual
     {
         var (ft, ft2, topY, _) = BuildTextBlock();
         dc.DrawText(ft, new Point((WidgetSize - ft.Width) / 2, topY));
-        dc.DrawText(ft2, new Point((WidgetSize - ft2.Width) / 2, topY + ft.Height + WidgetSize * 0.06));
+        dc.DrawText(ft2, new Point((WidgetSize - ft2.Width) / 2, topY + ft.Height + WidgetSize * 0.05));
     }
 
-    /// <summary>The centred time+date block: the reflection mirrors this, not the band.</summary>
+    /// <summary>
+    /// The reflection mirrors the visible content: the whole band when a user
+    /// background card is drawn (so the solid card reflects as a solid card, like
+    /// the other dock items), otherwise the centred time+date block.
+    /// </summary>
     protected override Rect GetContentBounds()
     {
+        if (!string.IsNullOrWhiteSpace(Item?.WidgetBackgroundColor))
+            return new Rect(0, 0, WidgetSize, WidgetSize);
         var (_, _, topY, totalH) = BuildTextBlock();
         return new Rect(0, topY, WidgetSize, totalH);
     }
@@ -856,7 +933,7 @@ public class GpuWidget : WidgetVisual
 {
     private double _percent;
     private string _gpuName = string.Empty;
-    private bool _querying;
+    private int _querying; // 0/1 flag, flipped with Interlocked (UI sets, pool clears)
 
     // Adapter LUIDs seen by the most recent background query. The right-click
     // menu reads this cache instead of running a heavy WMI scan (500+ instances)
@@ -871,8 +948,7 @@ public class GpuWidget : WidgetVisual
     {
         // WMI can be slow (especially the first call); run it on a background
         // thread and repaint when the result lands, so the UI thread is never blocked.
-        if (_querying) return;
-        _querying = true;
+        if (System.Threading.Interlocked.Exchange(ref _querying, 1) == 1) return;
         string selected = Item?.WidgetGpu ?? string.Empty;
         System.Threading.Tasks.Task.Run(() =>
         {
@@ -880,7 +956,7 @@ public class GpuWidget : WidgetVisual
             catch { /* keep the last value */ }
             finally
             {
-                _querying = false;
+                System.Threading.Interlocked.Exchange(ref _querying, 0);
                 try
                 {
                     Dispatcher.BeginInvoke(new Action(() =>
@@ -925,7 +1001,8 @@ public class GpuWidget : WidgetVisual
         var engineTotals = new Dictionary<(string Luid, int Eng), double>();
         var engTypes = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         var luids = new List<string>();
-        foreach (ManagementObject mo in searcher.Get())
+        using var results = searcher.Get(); // the collection owns unmanaged WMI handles
+        foreach (ManagementObject mo in results)
         {
             using (mo)
             {
@@ -996,9 +1073,15 @@ public class GpuWidget : WidgetVisual
 
         if (percent >= 0)
         {
-            _percent = percent;
             int idx = luids.FindIndex(l => l.Equals(matchedLuid, StringComparison.OrdinalIgnoreCase));
-            _gpuName = idx >= 0 ? "GPU " + idx : matchedLuid;
+            string name = idx >= 0 ? "GPU " + idx : matchedLuid;
+            // Publish on the UI thread: RenderWidget/GetTooltipInfo read these on
+            // the UI thread and a double write from the query thread is not atomic.
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _percent = percent;
+                _gpuName = name;
+            }));
         }
     }
 
@@ -1025,7 +1108,8 @@ public class GpuWidget : WidgetVisual
         {
             using var searcher = new ManagementObjectSearcher(
                 "SELECT Name FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine");
-            foreach (ManagementObject mo in searcher.Get())
+            using var results = searcher.Get(); // the collection owns unmanaged WMI handles
+            foreach (ManagementObject mo in results)
             {
                 using (mo)
                 {
@@ -1102,6 +1186,18 @@ public class RecycleBinWidget : WidgetVisual
     protected override void RenderWidget(DrawingContext dc)
     {
         double c = WidgetSize / 2;
+
+        // User-supplied icons (one per state) replace the drawn bin and fill the band
+        // like an app icon, so the bin matches the size of the other dock items. The
+        // item count remains available in the tooltip.
+        var icon = ResolveBinIcon(IsEmpty);
+        if (icon != null)
+        {
+            double margin = WidgetSize * 0.12;
+            DrawIconFitted(dc, icon, new Rect(margin, margin, WidgetSize - 2 * margin, WidgetSize - 2 * margin));
+            return;
+        }
+
         var body = new Rect(c - 12, c - 8, 24, 22);
         var lid = new Rect(c - 14, c - 12, 28, 5);
 
@@ -1127,6 +1223,47 @@ public class RecycleBinWidget : WidgetVisual
             System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
             new Typeface("Segoe UI"), 9, TextBrush, 1.0);
         dc.DrawText(ft, new Point(c - ft.Width / 2, c + 16));
+    }
+
+    // Cached bitmaps for the two state icons, keyed by the path each was loaded from.
+    private ImageSource? _binIconEmpty;
+    private string? _binIconEmptyLoadedFrom;
+    private ImageSource? _binIconFull;
+    private string? _binIconFullLoadedFrom;
+
+    /// <summary>
+    /// Loads (and caches) the user icon for the given bin state. Returns null when
+    /// no icon is configured or the file cannot be read, so the caller falls back
+    /// to the drawn bin.
+    /// </summary>
+    private ImageSource? ResolveBinIcon(bool empty)
+    {
+        var path = empty ? Item?.WidgetBinIconEmptyPath : Item?.WidgetBinIconFullPath;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+        if (empty)
+        {
+            if (_binIconEmpty != null && _binIconEmptyLoadedFrom == path) return _binIconEmpty;
+        }
+        else
+        {
+            if (_binIconFull != null && _binIconFullLoadedFrom == path) return _binIconFull;
+        }
+        try
+        {
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.UriSource = new Uri(path);
+            bmp.EndInit();
+            bmp.Freeze();
+            if (empty) { _binIconEmpty = bmp; _binIconEmptyLoadedFrom = path; }
+            else { _binIconFull = bmp; _binIconFullLoadedFrom = path; }
+            return bmp;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     public void Empty()

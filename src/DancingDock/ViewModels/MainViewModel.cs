@@ -45,6 +45,8 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
     public event Action? ExitRequested;
     public event Action? ShowSettingsRequested;
     public event Action? ShowHideRequested;
+    /// <summary>Raised when the tray menu asks for the About dialog.</summary>
+    public event Action? AboutRequested;
     public event Action? LockChanged;
 
     private bool _disposed;
@@ -100,6 +102,7 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         TrayService.LockToggleRequested += ToggleLock;
         TrayService.RestartRequested += Restart;
         TrayService.ExitRequested += () => ExitRequested?.Invoke();
+        TrayService.AboutRequested += () => AboutRequested?.Invoke();
         TrayService.TooltipsEnabledProvider = () => Settings.TooltipsEnabled;
         TrayService.TooltipToggleRequested += ToggleTooltips;
     }
@@ -129,6 +132,13 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
 
     // ---------- Item management ----------
 
+    /// <summary>
+    /// Re-registers the item list with the running-app scanner. SetItems takes a
+    /// snapshot, so every runtime add/remove/move/import must re-sync it or new
+    /// items would never be scanned for a running state.
+    /// </summary>
+    private void SyncRunningItems() => RunningAppService.SetItems(Items);
+
     public void AddItem(DockItem item, int index = -1)
     {
         if (Settings.Locked) return;
@@ -137,6 +147,7 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         Config.Items = Items.ToList();
         Save();
         ItemsChanged?.Invoke();
+        SyncRunningItems();
         Logger.Info($"Item added: {item.Name} ({item.Kind})");
     }
 
@@ -175,6 +186,7 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         Config.Items = Items.ToList();
         Save();
         ItemsChanged?.Invoke();
+        SyncRunningItems();
         Logger.Info($"Item removed: {item.Name}");
     }
 
@@ -189,6 +201,7 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         Config.Items = Items.ToList();
         Save();
         ItemsChanged?.Invoke();
+        SyncRunningItems();
     }
 
     public void DuplicateItem(DockItem item)
@@ -202,11 +215,13 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
 
     // ---------- Themes ----------
 
-    public void SetTheme(string themeName)
+    public void SetTheme(string themeName) => SetTheme(themeName, persist: true);
+
+    public void SetTheme(string themeName, bool persist)
     {
         Settings.ActiveTheme = themeName;
         ActiveTheme = ThemeLibrary.GetTheme(themeName, Config.CustomThemes);
-        Save();
+        if (persist) Save();
     }
 
     public List<DockTheme> GetAllThemes()
@@ -219,7 +234,9 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         return all;
     }
 
-    public void SaveCustomTheme(DockTheme theme)
+    public void SaveCustomTheme(DockTheme theme) => SaveCustomTheme(theme, persist: true);
+
+    public void SaveCustomTheme(DockTheme theme, bool persist)
     {
         var existing = Config.CustomThemes.FirstOrDefault(t => t.Name == theme.Name);
         if (existing != null)
@@ -231,7 +248,7 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             Config.CustomThemes.Add(theme);
         }
-        Save();
+        if (persist) Save();
     }
 
     // ---------- Persistence ----------
@@ -249,6 +266,30 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
+    // Coalesces the rapid Save() calls coming from live slider drags (e.g. the
+    // reflection gap/width sliders fire on every value change) into a single
+    // disk write once the user pauses. Critical saves (item add/remove, Apply,
+    // Restart) still call Save() synchronously.
+    private System.Windows.Threading.DispatcherTimer? _saveDebounce;
+
+    public void SaveDebounced()
+    {
+        if (_saveDebounce == null)
+        {
+            _saveDebounce = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(500)
+            };
+            _saveDebounce.Tick += (_, _) =>
+            {
+                _saveDebounce!.Stop();
+                Save();
+            };
+        }
+        _saveDebounce.Stop();
+        _saveDebounce.Start();
+    }
+
     public void ExportConfiguration(string path) => ConfigService.ExportTo(path, Config);
 
     public void ImportConfiguration(string path)
@@ -262,6 +303,7 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         Save();
         ItemsChanged?.Invoke();
         SettingsChanged?.Invoke();
+        SyncRunningItems();
     }
 
     /// <summary>Notifies listeners that settings changed (used by the settings window).</summary>
@@ -321,12 +363,16 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public void StartMonitoring()
     {
-        RunningAppService.Start(Settings.WidgetUpdateIntervalMs > 0 ? 2000 : 2000);
+        RunningAppService.Start(2000);
     }
 
     public void Restart()
     {
         Save();
+        // Free the single-instance mutex BEFORE spawning the replacement: the new
+        // process races this one's shutdown, and OnExit releases the mutex only
+        // later, so the replacement would usually see "already running" and quit.
+        App.ReleaseSingleInstanceLock();
         var psi = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!)
         {
             UseShellExecute = true
@@ -354,6 +400,7 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _saveDebounce?.Stop(); // flush below, no stray timer write afterwards
         Save();
         RunningAppService.Dispose();
         MonitorService.Dispose();

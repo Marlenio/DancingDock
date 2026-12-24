@@ -37,6 +37,9 @@ public class MonitorService : IDisposable
             if (NativeMethods.GetMonitorInfo(hMonitor, ref mi))
             {
                 NativeMethods.GetDpiForMonitor(hMonitor, NativeMethods.MDT_EFFECTIVE_DPI, out uint dpiX, out _);
+                // A failed DPI query leaves dpiX = 0, which would make the monitor
+                // Scale 0 and turn every DIP conversion into Infinity.
+                if (dpiX == 0) dpiX = 96;
                 bool isPrimary = (mi.dwFlags & 1) != 0; // MONITORINFOF_PRIMARY
 
                 // Stable identity: bounds signature. If the display layout
@@ -53,7 +56,11 @@ public class MonitorService : IDisposable
 
     public MonitorInfo GetPrimaryMonitor()
     {
-        return GetMonitors().FirstOrDefault(m => m.IsPrimary) ?? GetMonitors().FirstOrDefault()
+        // Enumerate once: two separate enumerations double the native work and
+        // can combine results from two different display states if a monitor is
+        // unplugged in between.
+        var monitors = GetMonitors();
+        return monitors.FirstOrDefault(m => m.IsPrimary) ?? monitors.FirstOrDefault()
             ?? throw new InvalidOperationException("No monitor available.");
     }
 

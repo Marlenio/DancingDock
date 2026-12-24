@@ -67,7 +67,7 @@ public partial class ItemPropertiesWindow : Window
         TxtDescription.Text = _item.Description;
         TxtCustomTooltip.Text = _item.CustomTooltip;
         ChkRunAsAdmin.IsChecked = _item.RunAsAdmin;
-        TxtCustomSize.Text = _item.CustomSize?.ToString("0") ?? string.Empty;
+        TxtCustomSize.Text = _item.CustomSize?.ToString("0", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
 
         BtnBrowseTarget.Click += (_, _) => BrowseTarget();
         BtnBrowseIcon.Click += (_, _) => BrowseIcon();
@@ -126,8 +126,12 @@ public partial class ItemPropertiesWindow : Window
         if (CmbLaunchEffect.SelectedItem is ComboBoxItem lb && lb.Tag is HoverEffect launch)
             _item.LaunchEffect = launch;
 
-        if (double.TryParse(TxtCustomSize.Text.Trim(), out double size) && size > 0)
-            _item.CustomSize = size;
+        // InvariantCulture (the box is filled with it too, so a comma-decimal
+        // locale would otherwise silently drop a valid size) and a sane range:
+        // an unbounded value makes the layout metrics explode off-screen.
+        if (double.TryParse(TxtCustomSize.Text.Trim(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double size) && size > 0)
+            _item.CustomSize = Math.Clamp(size, 16, 256);
         else
             _item.CustomSize = null;
 

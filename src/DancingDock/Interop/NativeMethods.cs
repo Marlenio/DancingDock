@@ -22,6 +22,9 @@ public static class NativeMethods
     public static readonly IntPtr HWND_TOP = IntPtr.Zero;
     public static readonly IntPtr HWND_TOPMOST = new(-1);
     public static readonly IntPtr HWND_NOTOPMOST = new(-2);
+    public static readonly IntPtr HWND_BOTTOM = new(1);
+    public const uint GW_HWNDPREV = 3;
+    public const uint GW_HWNDNEXT = 2;
     public const uint SWP_NOMOVE = 0x0002;
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOACTIVATE = 0x0010;
@@ -38,14 +41,26 @@ public static class NativeMethods
     public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
 
     [DllImport("user32.dll", SetLastError = true)]
-    public static extern int SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+    public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter,
         int x, int y, int cx, int cy, uint uFlags);
 
+    /// <summary>Neighbour of a window in the z-order (GW_HWNDPREV = the window above it).</summary>
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
     [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
+
+    /// <summary>
+    /// Registers (or looks up) a shell-broadcast window message such as
+    /// "TaskbarCreated", which explorer.exe sends when it (re)starts. The id is
+    /// session-wide, so every process resolves the same string to the same value.
+    /// </summary>
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern uint RegisterWindowMessage(string lpString);
 
     [DllImport("user32.dll")]
     public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
@@ -257,6 +272,8 @@ public static class NativeMethods
     // ---------- Popup menu (tray context menu) ----------
     public const uint MF_STRING = 0x00000000;
     public const uint MF_CHECKED = 0x00000008;
+    // Separator line; lpNewItem is ignored by the shell for this flag.
+    public const uint MF_SEPARATOR = 0x00000800;
     public const uint TPM_RIGHTBUTTON = 0x0002;
     public const uint TPM_RETURNCMD = 0x0100;
 
@@ -274,6 +291,12 @@ public static class NativeMethods
 
     [DllImport("user32.dll")]
     public static extern bool GetCursorPos(out POINT lpPoint);
+
+    /// <summary>System metric, used for the notification-area icon size.</summary>
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int nIndex);
+
+    public const int SM_CXSMICON = 49;   // small icon width, 16 px at 100% scaling
 
     // ---------- Low-level mouse hook (auto-hide) ----------
     public const int WH_MOUSE_LL = 14;

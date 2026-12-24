@@ -57,6 +57,14 @@ public class RunningAppService : IDisposable
     {
         try
         {
+            // Windows reuses PIDs: a path cached for a process that has since
+            // exited would be matched against a brand-new process holding the
+            // same PID, producing wrong running state and BringToFront on the
+            // wrong window. Rebuild the caches every scan; the window
+            // enumeration dominates the cost, so this is not measurable.
+            _pidPathCache.Clear();
+            _pidAumidCache.Clear();
+
             var entries = new List<WindowEntry>();
 
             NativeMethods.EnumWindows((IntPtr hWnd, IntPtr lParam) =>
@@ -149,6 +157,14 @@ public class RunningAppService : IDisposable
         if (!string.IsNullOrEmpty(item.Target) && !string.IsNullOrEmpty(entry.ProcessPath))
         {
             string target = AppLauncher.ExpandPath(item.Target);
+            // A .lnk target (items added from the desktop or Start menu) can never
+            // equal the running exe path: resolve the shortcut first so the
+            // running indicator and ActivateExisting work for shortcut items too.
+            if (target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+            {
+                string resolved = IconService.ResolveShortcutTarget(target);
+                if (!string.IsNullOrWhiteSpace(resolved)) target = resolved;
+            }
             return string.Equals(Path.GetFullPath(target), entry.ProcessPath,
                 StringComparison.OrdinalIgnoreCase);
         }

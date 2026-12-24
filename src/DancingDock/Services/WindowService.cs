@@ -103,6 +103,23 @@ public static class WindowService
     }
 
     /// <summary>
+    /// Walks up the parent/owner chain to the top-level window owning
+    /// <paramref name="hwnd"/>: a hit-test can return a child window, whose own styles
+    /// and z-order say nothing about the window the user actually clicked.
+    /// </summary>
+    public static IntPtr TopLevelRoot(IntPtr hwnd)
+    {
+        IntPtr root = hwnd;
+        IntPtr parent = NativeMethods.GetParent(root);
+        while (parent != IntPtr.Zero)
+        {
+            root = parent;
+            parent = NativeMethods.GetParent(root);
+        }
+        return root;
+    }
+
+    /// <summary>
     /// Reports whether the window currently under the screen point is an
     /// always-on-top window. The hit-test can return a child window, whose own
     /// styles say nothing about z-order, so its top-level owner is checked.
@@ -114,13 +131,7 @@ public static class WindowService
             IntPtr hit = NativeMethods.WindowFromPoint(new NativeMethods.POINT { x = x, y = y });
             if (hit == IntPtr.Zero) return false;
 
-            IntPtr root = hit;
-            IntPtr parent = NativeMethods.GetParent(root);
-            while (parent != IntPtr.Zero)
-            {
-                root = parent;
-                parent = NativeMethods.GetParent(root);
-            }
+            IntPtr root = TopLevelRoot(hit);
 
             long ex = NativeMethods.GetWindowLongPtr(root, NativeMethods.GWL_EXSTYLE).ToInt64();
             return (ex & NativeMethods.WS_EX_TOPMOST) != 0;

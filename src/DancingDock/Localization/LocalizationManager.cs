@@ -164,7 +164,8 @@ public class LocalizationManager : INotifyPropertyChanged
         ["Set_Monitor"] = "Monitor",
         ["Set_DisplayMode"] = "Display mode",
         ["Set_LiftAboveTopmost"] = "Lift the bar above always-on-top windows",
-        ["Set_LiftAboveTopmostHint"] = "In \"Always visible\" mode, moving the pointer over the dock raises it above windows that stay on top as well, and puts it back behind them when the pointer leaves.",
+        ["Set_LiftAboveTopmostHint"] = "In \"Always visible\" mode, clicking the bar raises it above windows that stay on top as well. The bar goes back behind as soon as the pointer leaves it, or when another window in the foreground covers it.",
+        ["Set_LiftAboveTopmostDisabledHint"] = "Only available with the \"Always visible\" mode: the other modes already keep the bar on top or hide it.",
         ["Mode_AlwaysVisible"] = "Always visible",
         ["Mode_AlwaysOnTop"] = "Always on top",
         ["Mode_AutoHide"] = "Auto-hide",
@@ -241,6 +242,7 @@ public class LocalizationManager : INotifyPropertyChanged
         ["Widget_ColorBlue"] = "Blue",
         ["Widget_ColorPurple"] = "Purple",
         ["Widget_ColorPink"] = "Pink",
+        ["Widget_ColorGray"] = "Gray",
         ["Widget_ColorBlack"] = "Black",
         ["Widget_ColorWhite"] = "White",
         // Widget Properties → Foreground / Background, and the Disk widget's drive menu
@@ -248,26 +250,15 @@ public class LocalizationManager : INotifyPropertyChanged
         ["Widget_Background"] = "Background",
         ["Widget_DiskSelect"] = "Disk",
         ["Widget_GpuSelect"] = "GPU",
-        // Widget properties dialog (WidgetPropertiesWindow) and its icon-mode choices.
-        ["WidgetProps_Title"] = "Widget properties",
-        ["WidgetProps_Background"] = "Background",
-        ["WidgetProps_Indicator"] = "Indicator",
-        ["WidgetProps_Text"] = "Text",
-        ["WidgetProps_Hand"] = "Hands",
-        ["WidgetProps_Opacity"] = "Opacity",
-        ["WidgetProps_IconMode"] = "Icon mode",
-        ["WidgetProps_RestoreIcon"] = "Restore icon",
-        ["WidgetProps_UpdateInterval"] = "Update interval (ms)",
-        ["WidgetProps_UpdateIntervalHint"] = "Override the global update interval for this widget, in milliseconds (minimum 250). Leave empty to use the global setting.",
-        ["WidgetProps_AppPath"] = "Application path",
-        ["WidgetProps_AppArguments"] = "Application arguments",
-        ["WidgetProps_AppWorkingDir"] = "Working directory",
-        ["WidgetProps_FullMenu"] = "Full properties…",
-        ["WidgetIconMode_Original"] = "Original icon",
-        ["WidgetIconMode_CustomIcon"] = "Custom icon",
-        ["WidgetIconMode_CustomWithOverlay"] = "Custom icon with overlay",
-        // About
-        ["About_Text"] = "DancingDock 0.1.0.0\nAn elegant, customizable dockbar for Windows.\n\nOriginal design and code. Apache 2.0 license.",
+        // Recycle Bin state icons
+        ["Widget_BinIconMenu"] = "Bin icons…",
+        ["Widget_BinIcon_Title"] = "Recycle Bin icons",
+        ["Widget_BinIconEmpty"] = "Empty bin icon",
+        ["Widget_BinIconFull"] = "Full bin icon",
+        ["Widget_BinIconReset"] = "Restore default",
+        // About — {0} is replaced with the running assembly version, so the dialog
+        // can never drift from the version stamped in the project file.
+        ["About_Text"] = "DancingDock {0}\nAn elegant, customizable dockbar for Windows.\n\nOriginal design and code. Apache 2.0 license.",
         ["About_AIStatement"] = "This software was developed with the assistance of AI tools (code generation and review). All shipped code and assets are original.",
         // Misc
         ["Msg_ItemAdded"] = "Item added",
@@ -438,7 +429,8 @@ public class LocalizationManager : INotifyPropertyChanged
         ["Set_Monitor"] = "Monitor",
         ["Set_DisplayMode"] = "Modalità di visualizzazione",
         ["Set_LiftAboveTopmost"] = "Risolleva la barra sopra le finestre sempre in primo piano",
-        ["Set_LiftAboveTopmostHint"] = "Con la modalità \"Sempre visibile\", quando il puntatore entra nella barra questa viene portata sopra anche le finestre che restano in primo piano, e torna dietro quando il puntatore esce.",
+        ["Set_LiftAboveTopmostHint"] = "Con la modalità \"Sempre visibile\", un click sulla barra la porta sopra anche le finestre che restano in primo piano. La barra torna dietro appena il puntatore esce dalla barra, o quando un'altra finestra in primo piano la copre.",
+        ["Set_LiftAboveTopmostDisabledHint"] = "Disponibile solo con la modalità \"Sempre visibile\": le altre modalità tengono già la barra in primo piano oppure la nascondono.",
         ["Mode_AlwaysVisible"] = "Sempre visibile",
         ["Mode_AlwaysOnTop"] = "Sempre in primo piano",
         ["Mode_AutoHide"] = "Nascondi automaticamente",
@@ -513,6 +505,7 @@ public class LocalizationManager : INotifyPropertyChanged
         ["Widget_ColorBlue"] = "Blu",
         ["Widget_ColorPurple"] = "Viola",
         ["Widget_ColorPink"] = "Rosa",
+        ["Widget_ColorGray"] = "Grigio",
         ["Widget_ColorBlack"] = "Nero",
         ["Widget_ColorWhite"] = "Bianco",
         // Widget Proprietà → Primo piano / Sfondo, e il menu dei dischi del widget disco
@@ -520,25 +513,13 @@ public class LocalizationManager : INotifyPropertyChanged
         ["Widget_Background"] = "Sfondo",
         ["Widget_DiskSelect"] = "Disco",
         ["Widget_GpuSelect"] = "GPU",
-        // Finestra proprietà widget (WidgetPropertiesWindow) e le modalità icona
-        ["WidgetProps_Title"] = "Proprietà widget",
-        ["WidgetProps_Background"] = "Sfondo",
-        ["WidgetProps_Indicator"] = "Indicatore",
-        ["WidgetProps_Text"] = "Testo",
-        ["WidgetProps_Hand"] = "Lancette",
-        ["WidgetProps_Opacity"] = "Opacità",
-        ["WidgetProps_IconMode"] = "Modalità icona",
-        ["WidgetProps_RestoreIcon"] = "Ripristina icona",
-        ["WidgetProps_UpdateInterval"] = "Intervallo aggiornamento (ms)",
-        ["WidgetProps_UpdateIntervalHint"] = "Sovrascrive l'intervallo di aggiornamento globale per questo widget, in millisecondi (minimo 250). Lascia vuoto per usare l'impostazione globale.",
-        ["WidgetProps_AppPath"] = "Percorso applicazione",
-        ["WidgetProps_AppArguments"] = "Argomenti applicazione",
-        ["WidgetProps_AppWorkingDir"] = "Directory di lavoro",
-        ["WidgetProps_FullMenu"] = "Proprietà complete…",
-        ["WidgetIconMode_Original"] = "Icona originale",
-        ["WidgetIconMode_CustomIcon"] = "Icona personalizzata",
-        ["WidgetIconMode_CustomWithOverlay"] = "Icona personalizzata con overlay",
-        ["About_Text"] = "DancingDock 0.1.0.0\nUna dockbar elegante e personalizzabile per Windows.\n\nDesign e codice originali. Licenza Apache 2.0.",
+        // Icone di stato del cestino
+        ["Widget_BinIconMenu"] = "Icone cestino…",
+        ["Widget_BinIcon_Title"] = "Icone del cestino",
+        ["Widget_BinIconEmpty"] = "Icona cestino vuoto",
+        ["Widget_BinIconFull"] = "Icona cestino pieno",
+        ["Widget_BinIconReset"] = "Ripristina predefinita",
+        ["About_Text"] = "DancingDock {0}\nUna dockbar elegante e personalizzabile per Windows.\n\nDesign e codice originali. Licenza Apache 2.0.",
         ["About_AIStatement"] = "Questo software è stato sviluppato con l'assistenza di strumenti AI (generazione e revisione del codice). Tutto il codice e gli asset distribuiti sono originali.",
         ["Msg_ItemAdded"] = "Elemento aggiunto",
         ["Msg_ItemRemoved"] = "Elemento rimosso",
@@ -604,6 +585,13 @@ public class LocalizationManager : INotifyPropertyChanged
         if (En.TryGetValue(key, out var fallback)) return fallback;
         return key;
     }
+
+    /// <summary>
+    /// Indexer form of <see cref="Get"/>. It makes the "Item[]" change
+    /// notification raised by SetLanguage meaningful: XAML bindings written as
+    /// {Binding [SomeKey]} re-read through this indexer when the language switches.
+    /// </summary>
+    public string this[string key] => Get(key);
 
     public string Format(string key, params object[] args)
         => string.Format(Get(key), args);

@@ -198,12 +198,10 @@ public sealed class DockAnimationEngine
     {
         int n = baseSizes.Length;
 
-        double restWidth = spacing * (n - 1);
         double maxExcess = 0;
         double desiredExcess = 0;
         for (int i = 0; i < n; i++)
         {
-            restWidth += baseSizes[i];
             maxExcess += baseSizes[i] * (MaxScale - 1.0);
             desiredExcess += baseSizes[i] * (scales[i] - 1.0);
         }

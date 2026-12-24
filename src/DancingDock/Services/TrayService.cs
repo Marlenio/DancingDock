@@ -26,6 +26,8 @@ public class TrayService : IDisposable
     public event Action? LockToggleRequested;
     public event Action? RestartRequested;
     public event Action? ExitRequested;
+    /// <summary>Raised by the "About" entry of the tray menu.</summary>
+    public event Action? AboutRequested;
     /// <summary>Raised when the user toggles tooltips from the tray menu.</summary>
     public event Action? TooltipToggleRequested;
 
@@ -54,6 +56,19 @@ public class TrayService : IDisposable
         if (!_added) Logger.Warn("Shell_NotifyIcon NIM_ADD failed.");
     }
 
+    /// <summary>
+    /// Re-registers the icon after explorer.exe (re)starts: the taskbar drops
+    /// every Shell_NotifyIcon registration when it exits, and it broadcasts
+    /// "TaskbarCreated" once it is back. Without this the tray icon disappears
+    /// until the app itself is restarted.
+    /// </summary>
+    private void ReAdd()
+    {
+        if (_nid.hWnd == IntPtr.Zero) return;
+        _added = NativeMethods.Shell_NotifyIcon(NativeMethods.NIM_ADD, ref _nid);
+        if (_added) Logger.Info("Tray icon re-registered after TaskbarCreated.");
+    }
+
     public void UpdateTooltip(string tip)
     {
         if (!_added || _nid.hWnd == IntPtr.Zero) return;
@@ -66,9 +81,14 @@ public class TrayService : IDisposable
     {
         try
         {
-            // Prefer the embedded application icon.
+            // The application artwork, shipped as the "AppIcon" resource (App.xaml).
             BitmapSource? source = null;
-            try { source = Application.Current?.Resources["AppIcon"] as BitmapSource; }
+            bool fromResource = false;
+            try
+            {
+                source = Application.Current?.Resources["AppIcon"] as BitmapSource;
+                fromResource = source != null;
+            }
             catch { /* fall through to generated icon */ }
 
             if (source == null)
@@ -91,7 +111,12 @@ public class TrayService : IDisposable
                 rtb.Freeze();
                 source = rtb;
             }
+            else
+            {
+                source = ScaleToTraySize(source);
+            }
 
+            Logger.Debug($"Tray icon: {(fromResource ? "AppIcon resource" : "generated fallback")} at {source.PixelWidth}px");
             return BitmapSourceToHIcon(source);
         }
         catch (Exception ex)
@@ -99,6 +124,32 @@ public class TrayService : IDisposable
             Logger.Error("Tray icon generation failed", ex);
             return IntPtr.Zero;
         }
+    }
+
+    /// <summary>
+    /// Resamples the artwork to the size the shell actually draws the notification-area
+    /// icon at (16 px at 100% scaling, 24 px at 150%). Handing Shell_NotifyIcon the 256 px
+    /// resource makes the shell scale it with a cheap filter and the small icon turns to
+    /// mush, which is exactly what the thin outlines of this artwork cannot survive.
+    /// </summary>
+    private static BitmapSource ScaleToTraySize(BitmapSource source)
+    {
+        int want = NativeMethods.GetSystemMetrics(NativeMethods.SM_CXSMICON);
+        if (want <= 0) want = 32;
+        if (source.PixelWidth <= want) return source;
+
+        var visual = new DrawingVisual();
+        RenderOptions.SetBitmapScalingMode(visual, BitmapScalingMode.HighQuality);
+        using (DrawingContext dc = visual.RenderOpen())
+        {
+            dc.DrawRectangle(new ImageBrush(source) { Stretch = Stretch.Fill }, null,
+                new Rect(0, 0, want, want));
+        }
+
+        var rtb = new RenderTargetBitmap(want, want, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(visual);
+        rtb.Freeze();
+        return rtb;
     }
 
     /// <summary>
@@ -155,15 +206,20 @@ public class TrayService : IDisposable
         private const int IdRestart = 4;
         private const int IdExit = 5;
         private const int IdTooltips = 6;
+        private const int IdAbout = 7;
 
         private readonly TrayService _owner;
         private readonly HwndSource _source;
+        // Shell broadcast sent by explorer.exe when it starts: the taskbar has
+        // just lost every tray registration, so the icon must be re-added.
+        private readonly uint _taskbarCreated;
 
         public IntPtr Handle => _source.Handle;
 
         public TrayWindow(TrayService owner)
         {
             _owner = owner;
+            _taskbarCreated = NativeMethods.RegisterWindowMessage("TaskbarCreated");
             var parameters = new HwndSourceParameters("DancingDockTray")
             {
                 Width = 0,
@@ -179,6 +235,11 @@ public class TrayService : IDisposable
 
         private IntPtr Hook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
+            if (_taskbarCreated != 0 && msg == (int)_taskbarCreated)
+            {
+                _owner.ReAdd();
+                return IntPtr.Zero;
+            }
             if (msg == NativeMethods.WM_TRAYICON)
             {
                 int mouseMsg = lParam.ToInt32();
@@ -213,6 +274,9 @@ public class TrayService : IDisposable
                     (_owner.TooltipsEnabledProvider?.Invoke() == true ? NativeMethods.MF_CHECKED : 0);
                 NativeMethods.AppendMenuW(menu, tooltipFlags, (UIntPtr)IdTooltips, L.Current.Get("Tray_Tooltips"));
                 NativeMethods.AppendMenuW(menu, NativeMethods.MF_STRING, (UIntPtr)IdRestart, L.Current.Get("Tray_Restart"));
+                // About sits below a separator, just above Exit, as in every shell menu.
+                NativeMethods.AppendMenuW(menu, NativeMethods.MF_SEPARATOR, UIntPtr.Zero, string.Empty);
+                NativeMethods.AppendMenuW(menu, NativeMethods.MF_STRING, (UIntPtr)IdAbout, L.Current.Get("Menu_About"));
                 NativeMethods.AppendMenuW(menu, NativeMethods.MF_STRING, (UIntPtr)IdExit, L.Current.Get("Tray_Exit"));
 
                 if (!NativeMethods.GetCursorPos(out NativeMethods.POINT pt))
@@ -233,6 +297,7 @@ public class TrayService : IDisposable
                     case IdLock: _owner.LockToggleRequested?.Invoke(); break;
                     case IdTooltips: _owner.TooltipToggleRequested?.Invoke(); break;
                     case IdRestart: _owner.RestartRequested?.Invoke(); break;
+                    case IdAbout: _owner.AboutRequested?.Invoke(); break;
                     case IdExit: _owner.ExitRequested?.Invoke(); break;
                 }
             }

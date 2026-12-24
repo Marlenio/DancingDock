@@ -3,5 +3,12 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              ShutdownMode="OnExplicitShutdown">
     <Application.Resources>
+        <!-- The application artwork (three icons over the bar). TrayService reads this as
+             "AppIcon" for the notification-area icon, and the windows use the same file as
+             their title-bar icon, so the exe icon, the tray icon and the dialogs agree.
+             "-Tray" is the tight variant: the shell only gives the notification-area icon a
+             16 px slot (24 px at 150% scaling), so there the artwork has to fill the cell. -->
+        <BitmapImage x:Key="AppIcon"
+                     UriSource="pack://application:,,,/Assets/DancingDock-Tray.png" />
     </Application.Resources>
 </Application>

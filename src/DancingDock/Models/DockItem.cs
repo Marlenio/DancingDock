@@ -344,6 +344,28 @@ public class DockItem : INotifyPropertyChanged
     }
     private double _widgetOpacity = 1.0;
 
+    /// <summary>
+    /// Recycle Bin widget only. Path to the icon drawn when the bin is empty.
+    /// Empty = the widget draws its default bin graphic.
+    /// </summary>
+    public string WidgetBinIconEmptyPath
+    {
+        get => _widgetBinIconEmptyPath;
+        set { _widgetBinIconEmptyPath = value; OnPropertyChanged(); }
+    }
+    private string _widgetBinIconEmptyPath = string.Empty;
+
+    /// <summary>
+    /// Recycle Bin widget only. Path to the icon drawn when the bin contains
+    /// items. Empty = the widget draws its default bin graphic.
+    /// </summary>
+    public string WidgetBinIconFullPath
+    {
+        get => _widgetBinIconFullPath;
+        set { _widgetBinIconFullPath = value; OnPropertyChanged(); }
+    }
+    private string _widgetBinIconFullPath = string.Empty;
+
     /// <summary>AppUserModelID captured at runtime for reliable window matching.</summary>
     public string AppUserModelId
     {

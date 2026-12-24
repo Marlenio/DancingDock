@@ -22,6 +22,10 @@
             would be clickable, so the right-click context menu could not open.
             Alpha 1 is visually indistinguishable from transparent but keeps the pixel
             alive for hit-testing.
+            The code-behind clips this surface to the area the dock actually paints
+            (DockWindow.UpdateHitClip): the window is longer and thicker than the bar,
+            and every pixel of that margin at alpha 0 lets the mouse through to the
+            window behind the dock.
         -->
         <Border x:Name="HitSurface" Background="#01000000"/>
         <!-- Geometric background surface (Classic, Capsule, Floating Plate, ...).

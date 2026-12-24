@@ -105,6 +105,20 @@ public partial class App : Application
         base.OnExit(e);
     }
 
+    /// <summary>
+    /// Releases the single-instance mutex early (without disposing it). Used by
+    /// Restart: the replacement process starts while this one is still shutting
+    /// down, and since OnExit releases the mutex only later, the new instance
+    /// would otherwise see "already running" and quit.
+    /// </summary>
+    public static void ReleaseSingleInstanceLock()
+    {
+        if (Current is App app && app._mutex != null)
+        {
+            try { app._mutex.ReleaseMutex(); } catch { /* already released */ }
+        }
+    }
+
     private void OnDispatcherUnhandledException(object sender, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)
     {
         Logger.Error("Unhandled dispatcher exception", e.Exception);

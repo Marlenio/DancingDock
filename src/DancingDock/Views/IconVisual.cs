@@ -29,6 +29,11 @@ public class IconVisual : Grid
     private readonly ScaleTransform _reflectionCounter;
     private Point _scaleOrigin = new(0.5, 1.0);
 
+    // Reflection row geometry from the constructor, needed to express the
+    // counter-scale origin in the reflection image's local coordinates.
+    private readonly double _reflectionRowHeight;
+    private readonly double _reflectionGap;
+
     public DockItem Item { get; }
     public DockTheme Theme { get; private set; }
 
@@ -101,6 +106,8 @@ public class IconVisual : Grid
             : 0;
         double reflectionGap = theme.ReflectionEnabled ? Math.Max(0, theme.ReflectionGap) : 0;
         double labelHeight = theme.LabelsVisible ? theme.LabelFontSize + 6 : 0;
+        _reflectionRowHeight = reflectionHeight;
+        _reflectionGap = reflectionGap;
 
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // pedestal
         RowDefinitions.Add(new RowDefinition { Height = new GridLength(reflectionHeight + reflectionGap) });
@@ -423,10 +430,19 @@ public class IconVisual : Grid
         if (!ScaleBases)
         {
             _pedestalCounter.ScaleX = _pedestalCounter.ScaleY = inv;
-            _pedestal.RenderTransformOrigin = new Point(ax, ay);
-            _glowBorder.RenderTransformOrigin = new Point(ax, ay);
-            _halo.RenderTransformOrigin = new Point(ax + 8, ay + 8); // halo has -8 margin
-            _indicator.RenderTransformOrigin = new Point(ax, ay);
+            // RenderTransformOrigin is a FRACTION of each part's own size: express
+            // the element's scale origin (ax, ay) in each part's local coordinates
+            // so the counter-scale exactly cancels the element scale and the part
+            // keeps its rest size and position. (Absolute DIP values here would
+            // translate the parts by a multiple of their size and fling them off.)
+            _pedestal.RenderTransformOrigin = new Point(ax / BaseSize, ay / BaseSize);
+            _glowBorder.RenderTransformOrigin = new Point(ax / BaseSize, ay / BaseSize);
+            // Halo fills the icon grid with a -8 margin: size BaseSize+16 at (-8,-8).
+            _halo.RenderTransformOrigin = new Point((ax + 8) / (BaseSize + 16), (ay + 8) / (BaseSize + 16));
+            // Indicator sits bottom-right of the icon grid with a 4px margin.
+            double ind = Math.Max(1.0, _indicator.Width);
+            double indX = BaseSize - ind - 4, indY = BaseSize - ind - 4;
+            _indicator.RenderTransformOrigin = new Point((ax - indX) / ind, (ay - indY) / ind);
         }
         else
         {
@@ -438,8 +454,10 @@ public class IconVisual : Grid
             if (!ScaleReflections)
             {
                 _reflectionCounter.ScaleX = _reflectionCounter.ScaleY = inv;
-                // Reflection sits below the pedestal row (height = BaseSize).
-                _reflectionImage.RenderTransformOrigin = new Point(ax, ay - BaseSize);
+                // Reflection sits below the pedestal row (height = BaseSize),
+                // pushed down by the reflection gap; its own height is the row height.
+                double rh = Math.Max(1.0, _reflectionRowHeight);
+                _reflectionImage.RenderTransformOrigin = new Point(ax / BaseSize, (ay - BaseSize - _reflectionGap) / rh);
             }
             else
             {

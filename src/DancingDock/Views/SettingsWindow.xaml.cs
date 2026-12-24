@@ -18,6 +18,11 @@ public partial class SettingsWindow : Window
 {
     private readonly MainViewModel _vm;
     private string _settingsSnapshot = "{}";
+    // Theme + reflection overrides are applied (and persisted) live the moment the
+    // user touches them, so Cancel must roll them back too: snapshot the custom
+    // theme list and the active theme name alongside the settings.
+    private string _customThemesSnapshot = "[]";
+    private string _activeThemeSnapshot = "";
     private bool _loading = true;
     // Track whether the user actually touched the edge/alignment combos in this
     // window session, so Apply() never clobbers a value changed elsewhere (e.g. the
@@ -141,7 +146,7 @@ public partial class SettingsWindow : Window
         var s = _vm.Settings;
         var loc = L.Current;
 
-        _settingsSnapshot = JsonSerializer.Serialize(s);
+        TakeSnapshots();
 
         // Language
         CmbLanguage.Items.Add(new ComboBoxItem { Content = loc.Get("Set_Lang_System"), Tag = "" });
@@ -281,6 +286,7 @@ public partial class SettingsWindow : Window
             CmbDisplayMode.Items.Add(new ComboBoxItem { Content = loc.Get("Mode_" + mode), Tag = mode });
         SelectByTag(CmbDisplayMode, s.DisplayMode);
         ChkLiftAboveTopmost.IsChecked = s.LiftAboveTopmost;
+        SyncLiftAboveTopmostEnabled();
 
         foreach (ClickBehavior behavior in Enum.GetValues<ClickBehavior>())
         {
@@ -302,7 +308,9 @@ public partial class SettingsWindow : Window
         TxtTooltipDelay.Text = s.TooltipDelayMs.ToString();
         SldTooltipOpacity.Value = Clamp(s.TooltipOpacity * 100, SldTooltipOpacity);
         TxtTooltipOpacity.Text = ((int)SldTooltipOpacity.Value) + "%";
-        TxtTooltipFontSize.Text = s.TooltipFontSize.ToString("0.#");
+        // InvariantCulture: the box is parsed with InvariantCulture too, so a
+        // comma-decimal locale (it-IT) must not round-trip into an unparseable value.
+        TxtTooltipFontSize.Text = s.TooltipFontSize.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
         TxtTooltipFontColor.Text = s.TooltipFontColor;
         BtnTooltipFontColor.Background = new SolidColorBrush(ParseColorOr(s.TooltipFontColor, Color.FromRgb(0xF2, 0xF5, 0xF9)));
         TxtTooltipBgColor.Text = s.TooltipBackgroundColor;
@@ -365,6 +373,23 @@ public partial class SettingsWindow : Window
     // Events
     // ------------------------------------------------------------------
 
+    /// <summary>
+    /// "Lift the bar above always-on-top windows" only means anything in the "Always
+    /// visible" mode: the other modes already own the topmost band (or hide the dock),
+    /// so the option is disabled there — with a tooltip saying why — instead of sitting
+    /// there silently doing nothing. The stored value is kept, so switching back to
+    /// "Always visible" restores the user's choice.
+    /// </summary>
+    private void SyncLiftAboveTopmostEnabled()
+    {
+        bool alwaysVisible = CmbDisplayMode.SelectedItem is ComboBoxItem item
+                             && item.Tag is DisplayMode mode
+                             && mode == DisplayMode.AlwaysVisible;
+        ChkLiftAboveTopmost.IsEnabled = alwaysVisible;
+        ChkLiftAboveTopmost.ToolTip = L.Current.Get(
+            alwaysVisible ? "Set_LiftAboveTopmostHint" : "Set_LiftAboveTopmostDisabledHint");
+    }
+
     private void WireEvents()
     {
         foreach (var slider in new[] { SldIconSize, SldSpacing, SldMaxSize, SldRadius, SldDuration, SldLift, SldWidgetInterval, SldTooltipOpacity })
@@ -378,6 +403,9 @@ public partial class SettingsWindow : Window
         // them when they were actually changed in this session.
         CmbEdge.SelectionChanged += (_, _) => { if (!_loading) { _edgeTouched = true; ApplyLive(); } };
         CmbAlignment.SelectionChanged += (_, _) => { if (!_loading) { _alignTouched = true; ApplyLive(); } };
+
+        // The "lift above always-on-top" option only applies to "Always visible".
+        CmbDisplayMode.SelectionChanged += (_, _) => { if (!_loading) SyncLiftAboveTopmostEnabled(); };
 
         // Appearance sliders apply in real time so the running dock updates live.
         foreach (var slider in new[] { SldIconSize, SldSpacing, SldMaxSize, SldDuration, SldLift })
@@ -621,8 +649,10 @@ public partial class SettingsWindow : Window
         {
             double value = _vm.Settings.ShapeParams.Get(def.Id);
             double sliderValue = def.Percent ? value * 100.0 : value;
-            double min = def.Percent ? 0 : def.Min;
-            double max = def.Percent ? 100 : def.Max;
+            // Honour the declared Min/Max for percent parameters too (scaled by
+            // 100): dropping them let "Opacity" reach 0 and make the bar invisible.
+            double min = def.Percent ? def.Min * 100.0 : def.Min;
+            double max = def.Percent ? def.Max * 100.0 : def.Max;
 
             var valueText = new TextBlock
             {
@@ -677,8 +707,11 @@ public partial class SettingsWindow : Window
         theme.ReflectionEnabled = ChkReflectionEnabled.IsChecked == true;
         theme.ReflectionGap = SldReflectionGap.Value;
         theme.ReflectionWidthScale = SldReflectionWidth.Value / 100.0;
-        _vm.SaveCustomTheme(theme);
-        _vm.SetTheme(theme.Name);
+        // Update the live theme (fires ThemeChanged → dock repaints) but coalesce
+        // the disk write: dragging a slider fires this on every value change.
+        _vm.SaveCustomTheme(theme, persist: false);
+        _vm.SetTheme(theme.Name, persist: false);
+        _vm.SaveDebounced();
     }
 
     private void ResetMagnificationDefaults()
@@ -742,7 +775,9 @@ public partial class SettingsWindow : Window
         // Negative distance is allowed so the dock can slide under the taskbar or off
         // the screen edge (only a sliver stays visible).
         if (int.TryParse(TxtDistance.Text, out int distance)) s.EdgeDistance = Math.Clamp(distance, -500, 500);
-        if (int.TryParse(TxtOffset.Text, out int offset)) s.Offset = offset;
+        // Clamp like EdgeDistance: an unbounded typed Offset can move the dock
+        // entirely off-screen with no way back except editing config.json.
+        if (int.TryParse(TxtOffset.Text, out int offset)) s.Offset = Math.Clamp(offset, -4000, 4000);
 
         if (CmbDisplayMode.SelectedItem is ComboBoxItem di && di.Tag is DisplayMode mode) s.DisplayMode = mode;
         s.LiftAboveTopmost = ChkLiftAboveTopmost.IsChecked == true;
@@ -754,7 +789,8 @@ public partial class SettingsWindow : Window
         s.TooltipsEnabled = ChkTooltips.IsChecked == true;
         if (int.TryParse(TxtTooltipDelay.Text, out int tipDelay)) s.TooltipDelayMs = Math.Max(0, tipDelay);
         s.TooltipOpacity = Math.Clamp(SldTooltipOpacity.Value / 100.0, 0.2, 1.0);
-        if (double.TryParse(TxtTooltipFontSize.Text, out double tipFontSize))
+        if (double.TryParse(TxtTooltipFontSize.Text, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double tipFontSize))
             s.TooltipFontSize = Math.Clamp(tipFontSize, 8, 24);
         if (!string.IsNullOrWhiteSpace(TxtTooltipFontColor.Text))
         {
@@ -781,7 +817,7 @@ public partial class SettingsWindow : Window
 
         _vm.Save();
         _vm.RaiseSettingsChanged();
-        _settingsSnapshot = JsonSerializer.Serialize(s); // cancel no longer reverts
+        TakeSnapshots(); // committed: Cancel now reverts only later changes
     }
 
     /// <summary>
@@ -805,6 +841,19 @@ public partial class SettingsWindow : Window
         _vm.RaiseSettingsChanged();
     }
 
+    /// <summary>
+    /// Captures the revertable state: settings, the custom-theme list (which
+    /// carries the live reflection overrides) and the active theme name. Taken at
+    /// open time and after every explicit Apply, so Cancel only reverts what has
+    /// been changed since the last commit.
+    /// </summary>
+    private void TakeSnapshots()
+    {
+        _settingsSnapshot = JsonSerializer.Serialize(_vm.Settings);
+        _customThemesSnapshot = JsonSerializer.Serialize(_vm.Config.CustomThemes);
+        _activeThemeSnapshot = _vm.Settings.ActiveTheme;
+    }
+
     private void RestoreSnapshot()
     {
         try
@@ -814,8 +863,20 @@ public partial class SettingsWindow : Window
             {
                 _vm.Config.Settings = restored;
                 _vm.Loc.SetLanguage(restored.Language);
-                _vm.RaiseSettingsChanged();
             }
+
+            // Theme and reflection changes were applied live (and saved), so they
+            // must be rolled back here too: restore the custom-theme overrides and
+            // re-resolve the active theme from them.
+            var themes = JsonSerializer.Deserialize<List<DockTheme>>(_customThemesSnapshot);
+            if (themes != null)
+            {
+                _vm.Config.CustomThemes.Clear();
+                _vm.Config.CustomThemes.AddRange(themes);
+            }
+            _vm.SetTheme(_activeThemeSnapshot);
+
+            _vm.RaiseSettingsChanged();
         }
         catch (Exception ex)
         {
@@ -900,6 +961,13 @@ public partial class SettingsWindow : Window
             return;
 
         _vm.Config.Settings = new AppSettings();
+        // A true "restore all" must also drop the custom-theme overrides (the
+        // reflection sliders write them) and re-resolve the built-in default
+        // theme, and sync the autostart Run key with the reset default —
+        // otherwise a previously enabled autostart silently survives the reset.
+        _vm.Config.CustomThemes.Clear();
+        _vm.SetTheme(_vm.Settings.ActiveTheme);
+        ApplyAutoStart(_vm.Settings.AutoStart);
         _vm.Save();
         _vm.RaiseSettingsChanged();
         Close();

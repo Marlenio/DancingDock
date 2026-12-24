@@ -9,7 +9,33 @@ project adheres to [Semantic Versioning](https://semver.org/).
 Refinements to the adaptive background bar and the hover tooltips: tooltips
 now sit just beyond the hovered icon instead of beyond the whole dock window,
 the Aero Glass and Royal Glass bars expand only along the dock axis, and the
-bar is vertically centred on the icons with equal top/bottom padding.
+bar is vertically centred on the icons with equal top/bottom padding. Added:
+an *About* entry in the tray menu and a gray widget colour. Fixed: the dock
+claimed mouse input and z-order over its whole window rect instead of only
+over the visible bar, so windows behind it could not be clicked beside the bar.
+
+### Added
+
+- **About entry in the tray menu.** The notification-area menu now ends with a
+  separator and an *About* / *Informazioni* item that opens the same version and
+  AI-statement dialog as the dock's own context menu. When the dock is hidden
+  (auto-hide or Mostra/Nascondi) the dialog opens unowned, so it stays clickable
+  instead of inheriting the invisible tool window's z-order.
+- **Gray in the widget colour palette.** The *Foreground* / *Background*
+  submenus of every widget offer **Gray** (`#868E96`) next to the existing
+  colours.
+- **The application icon is the DancingDock artwork.** `Assets/DancingDock.ico`
+  (16/24/32/48/64/128/256 px) is now the supplied logo, the three icons over the bar,
+  and the same image ships as the `AppIcon` resource used by the notification-area
+  icon and by the Settings and item-properties title bars; until now the tray drew a
+  generated placeholder tile, because no `AppIcon` resource existed. The tray bitmap
+  is resampled to the shell's small-icon size (`SM_CXSMICON`) instead of handing over
+  the 256 px image, which the shell rescaled with a cheap filter. The framing now
+  follows the size: no margin at all up to 32 px (the notification area is 16 px at
+  100% scaling and 24 px at 150%, so the artwork has to fill the cell), 2% at 48/64
+  and the 5.5% breathing room only at 128/256; the tray and the title bars use the
+  tight `Assets/DancingDock-Tray.png` for the same reason. `tools/IconGen`
+  regenerates all three files from the source artwork.
 
 ### Changed
 
@@ -26,6 +52,85 @@ bar is vertically centred on the icons with equal top/bottom padding.
   padding symmetric (top == bottom for a horizontal dock, left == right for a
   vertical one), so the margin above the icons always equals the margin below
   them and the bar stays vertically centred on the icon row.
+
+### Fixed
+
+- **The dock owns only what it draws.** The window is deliberately longer and
+  thicker than the bar (it reserves room for the magnified row, the reflection
+  and the labels), but every foreground/background decision used the *window*
+  rect: `WM_NCHITTEST`, the hover lift, the yield-to-covering-window check and
+  the overlap watchdog. A shape that paints a plate therefore swallowed clicks
+  over the empty window length beside the bar — in a horizontal dock the
+  buttons of a window sitting under that strip (e.g. Task Manager's minimise
+  button) could not be reached, while points past the window edge worked.
+  `RenderShape` now records the rectangle it actually painted, and
+  `GetVisibleBarScreenRect` makes that rectangle the single source of truth for
+  the hit-test, the lift, the yield and the overlap checks; the rest band used
+  when no plate is painted is narrowed along the dock axis too
+  (`GetRestAxisSpan`), and it is the same span `UpdateBarGeometry` draws from,
+  so what is drawn and what is owned cannot diverge.
+- **The invisible hit surface is clipped to the visible row.** The real gate was
+  one level lower: the dock is a layered window, and Windows hit-tests it **per
+  pixel** before any message is delivered — a pixel with non-zero alpha swallows
+  the mouse whatever `WM_NCHITTEST` would answer. The alpha-1 `HitSurface` was
+  stretched over the whole window length, so with the dock in the foreground a
+  click beside the bar still landed on it (the window behind could not be
+  focused), while the same click worked as soon as the dock had yielded.
+  `UpdateHitClip` now clips that surface to the area actually painted — the
+  shape rectangle when a plate is drawn, otherwise the row (rest geometry union
+  with the current animation frame's slot spans) — and it runs on every layout
+  change and every animation frame, so the owned area grows and shrinks with
+  the bar. Measured on the running dock (21 items, Floating Icons): the window
+  spans x 466..2973, the owned range is now x 926..2518, i.e. exactly the row,
+  with ~460 px on each side released to the windows behind.
+- **The click lift is deterministic.** "Always visible" + "lift above
+  always-on-top" was a coin toss: the area that *received* the click (the hit
+  surface, following the magnified row) and the area that *kept* the lift (the
+  hover check, still using the rest band) disagreed, so clicking an icon at the
+  ends of a magnified row lifted the dock and the very next cursor move undid
+  it — "it works only if I move the pointer and try again". `VisibleBarRectDip`
+  is now the single source of truth for the visible bar, shared by the clip, the
+  hit-test, the hover drop and the yield/overlap checks. On top of that: the
+  foreground is watched on a timer while the dock is lifted, so activating
+  another window hands the front back even when the pointer never moves; a
+  500 ms grace period stops the click's own app activation from undoing the lift
+  it just applied; and the lift is released when the pointer leaves the bar also
+  when the option is off. Verified on the running dock: click the bar →
+  `WS_EX_TOPMOST` set; activate another window → cleared; click the bar again →
+  set again.
+- **The bar hands the front back when a click lands on another window.** With
+  the bar lifted, clicking the app window underneath often did nothing: the dock
+  never activates, so the window the user clicked was already the foreground one,
+  no foreground change was detected, and the lifted bar stayed in the topmost
+  band above the app. The low-level mouse hook already sees every click, so
+  `YieldToClickedWindow` now resolves the window under the cursor
+  (`WindowFromPoint` plus its top-level root) and, unless that window belongs to
+  the dock itself (context menus, tooltips and drag adorners share the process),
+  drops the lift. Verified with injected real input, five steps in a row: click
+  the app, click the bar, click the app, click the bar, click the app; the
+  topmost style followed exactly that sequence every time.
+- **Task Manager kept the bar on top of it.** Reproduced against the real
+  window: clicking the bar lifted it, clicking Task Manager did not put it back
+  in front. Two independent causes, both fixed. Leaving the topmost band with
+  `HWND_NOTOPMOST` alone puts the dock at the *top* of the normal band, still
+  above the app window it covers, so the bar went on swallowing clicks in its own
+  row: `DropLift` now also moves the dock below the windows that overlap the
+  visible bar (`EnumWindows` plus the visible-bar rect), and when an explicit
+  "insert below this window" is refused, which happens when the target runs
+  elevated, it falls back to the bottom of the z-order, which is always
+  accepted. And the pointer-leave release relied on the low-level mouse hook,
+  while a non-elevated process receives no hook events for input landing on an
+  elevated window, so with Task Manager in front that release never ran: while
+  lifted the dock now polls `GetCursorPos` and `GetForegroundWindow` on a 120 ms
+  timer, plain reads that work across integrity levels. Verified against the real
+  Task Manager window, three cycles in a row: click the bar, `WS_EX_TOPMOST` set
+  and the bar in front; click Task Manager, style cleared and Task Manager in
+  front of the bar in the real z-order, not just in the style bits.
+- **Settings: "Lift the bar above always-on-top windows" is only enabled in the
+  "Always visible" mode**, with a tooltip saying why elsewhere — the other modes
+  already own the topmost band or hide the dock, so the option used to sit there
+  silently doing nothing. Its hint text now describes what actually happens (a
+  *click* on the bar lifts it, not the pointer passing over it).
 
 ## [0.3.0.0] — Adaptive background, high-res icons, tooltips, properties, unified drag & drop
 

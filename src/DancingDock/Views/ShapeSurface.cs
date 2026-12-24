@@ -15,6 +15,7 @@ namespace DancingDock.Views;
 public class ShapeSurface : FrameworkElement
 {
     private ShapeDrawing? _drawing;
+    private DropShadowEffect? _shadow;
 
     /// <summary>
     /// Replaces the current drawing and repaints. Null hides the surface.
@@ -27,14 +28,15 @@ public class ShapeSurface : FrameworkElement
         // Soft shadow under the surface (spec §6 "intensità dell'ombra").
         if (drawing != null && drawing.ShadowOpacity > 0.01)
         {
-            Effect = new DropShadowEffect
-            {
-                Color = drawing.ShadowColor,
-                BlurRadius = drawing.ShadowBlur,
-                ShadowDepth = 2,
-                Opacity = drawing.ShadowOpacity,
-                Direction = 270,
-            };
+            // Reuse a single effect instance: the adaptive bar calls this every
+            // animation frame, and allocating a fresh DropShadowEffect each time
+            // churns the render thread (an effect maps to a shader pass that WPF
+            // re-creates whenever the Effect property is replaced).
+            _shadow ??= new DropShadowEffect { ShadowDepth = 2, Direction = 270 };
+            _shadow.Color = drawing.ShadowColor;
+            _shadow.BlurRadius = drawing.ShadowBlur;
+            _shadow.Opacity = drawing.ShadowOpacity;
+            Effect = _shadow;
         }
         else
         {

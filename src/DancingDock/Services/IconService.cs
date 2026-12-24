@@ -29,7 +29,6 @@ public class IconService : IDisposable
 
     private readonly ConcurrentDictionary<string, BitmapSource> _memoryCache = new();
     private readonly string _cacheDirectory;
-    private readonly SemaphoreSlim _loadLock = new(1, 1);
 
     /// <summary>
     /// When false, the shortcut-arrow overlay is not requested from the shell
@@ -386,6 +385,5 @@ public class IconService : IDisposable
     public void Dispose()
     {
         _memoryCache.Clear();
-        _loadLock.Dispose();
     }
 }
