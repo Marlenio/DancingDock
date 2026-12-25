@@ -25,7 +25,7 @@ public class ShapeSurface : FrameworkElement
     {
         _drawing = drawing;
 
-        // Soft shadow under the surface (spec §6 "intensità dell'ombra").
+        // Soft shadow under the surface (spec §6 "shadow intensity").
         if (drawing != null && drawing.ShadowOpacity > 0.01)
         {
             // Reuse a single effect instance: the adaptive bar calls this every

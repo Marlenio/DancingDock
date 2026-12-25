@@ -3,15 +3,27 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Item properties"
         Icon="pack://application:,,,/Assets/DancingDock-Tray.png"
-        Width="460"
-        SizeToContent="Height"
+        MinWidth="460"
+        SizeToContent="WidthAndHeight"
         WindowStartupLocation="CenterOwner"
-        ResizeMode="NoResize"
-        Background="#2B313A">
+        ResizeMode="NoResize">
+    <!-- No colours here on purpose: the window surface, the labels and the input
+         fields all come from the palette WindowTheme merges into this window
+         (Themes/UiLight.xaml or Themes/UiDark.xaml), so the dialog follows the
+         "Window theme" option exactly like the Settings window.
+
+         The label column is Auto and the window sizes to its content: the labels
+         are localized ("Dimensione personalizzata (opzionale)" is much longer
+         than "Custom size (optional)"), and a fixed column width truncated the
+         Italian ones. The field column keeps a MinWidth so the dialog never
+         gets narrower than before. -->
     <Grid Margin="16">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="130"/>
-            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+            <!-- MinWidth keeps the dialog no narrower than before, MaxWidth stops
+                 a long target/icon path (a TextBox wants to show all of it) from
+                 stretching the window every time a different item is edited. -->
+            <ColumnDefinition Width="*" MinWidth="220" MaxWidth="300"/>
             <ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
@@ -30,42 +42,42 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <TextBlock x:Name="LblName" Grid.Row="0" Grid.Column="0" VerticalAlignment="Center" Foreground="#D8DEE6"/>
+        <TextBlock x:Name="LblName" Grid.Row="0" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0"/>
         <TextBox x:Name="TxtName" Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,3"/>
 
-        <TextBlock x:Name="LblTarget" Grid.Row="1" Grid.Column="0" VerticalAlignment="Center" Foreground="#D8DEE6"/>
+        <TextBlock x:Name="LblTarget" Grid.Row="1" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0"/>
         <TextBox x:Name="TxtTarget" Grid.Row="1" Grid.Column="1" Margin="0,3"/>
         <Button x:Name="BtnBrowseTarget" Grid.Row="1" Grid.Column="2" Margin="6,3,0,3" Padding="10,3"/>
 
-        <TextBlock x:Name="LblArguments" Grid.Row="2" Grid.Column="0" VerticalAlignment="Center" Foreground="#D8DEE6"/>
+        <TextBlock x:Name="LblArguments" Grid.Row="2" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0"/>
         <TextBox x:Name="TxtArguments" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,3"/>
 
-        <TextBlock x:Name="LblWorkingDir" Grid.Row="3" Grid.Column="0" VerticalAlignment="Center" Foreground="#D8DEE6"/>
+        <TextBlock x:Name="LblWorkingDir" Grid.Row="3" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0"/>
         <TextBox x:Name="TxtWorkingDir" Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,3"/>
 
-        <TextBlock x:Name="LblCustomIcon" Grid.Row="4" Grid.Column="0" VerticalAlignment="Center" Foreground="#D8DEE6"/>
+        <TextBlock x:Name="LblCustomIcon" Grid.Row="4" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0"/>
         <TextBox x:Name="TxtCustomIcon" Grid.Row="4" Grid.Column="1" Margin="0,3"/>
         <Button x:Name="BtnBrowseIcon" Grid.Row="4" Grid.Column="2" Margin="6,3,0,3" Padding="10,3"/>
 
-        <TextBlock x:Name="LblDescription" Grid.Row="5" Grid.Column="0" VerticalAlignment="Center" Foreground="#D8DEE6"/>
+        <TextBlock x:Name="LblDescription" Grid.Row="5" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0"/>
         <TextBox x:Name="TxtDescription" Grid.Row="5" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,3"/>
 
-        <TextBlock x:Name="LblCustomTooltip" Grid.Row="6" Grid.Column="0" VerticalAlignment="Center" Foreground="#D8DEE6"/>
+        <TextBlock x:Name="LblCustomTooltip" Grid.Row="6" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0"/>
         <TextBox x:Name="TxtCustomTooltip" Grid.Row="6" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,3"/>
 
-        <TextBlock x:Name="LblClickBehavior" Grid.Row="7" Grid.Column="0" VerticalAlignment="Center" Foreground="#D8DEE6"/>
+        <TextBlock x:Name="LblClickBehavior" Grid.Row="7" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0"/>
         <ComboBox x:Name="CmbClickBehavior" Grid.Row="7" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,3"/>
 
-        <TextBlock x:Name="LblHoverEffect" Grid.Row="8" Grid.Column="0" VerticalAlignment="Center" Foreground="#D8DEE6"/>
+        <TextBlock x:Name="LblHoverEffect" Grid.Row="8" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0"/>
         <ComboBox x:Name="CmbHoverEffect" Grid.Row="8" Grid.Column="1" Margin="0,3"/>
 
-        <TextBlock x:Name="LblLaunchEffect" Grid.Row="9" Grid.Column="0" VerticalAlignment="Center" Foreground="#D8DEE6"/>
+        <TextBlock x:Name="LblLaunchEffect" Grid.Row="9" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0"/>
         <ComboBox x:Name="CmbLaunchEffect" Grid.Row="9" Grid.Column="1" Margin="0,3"/>
 
-        <TextBlock x:Name="LblCustomSize" Grid.Row="10" Grid.Column="0" VerticalAlignment="Center" Foreground="#D8DEE6"/>
+        <TextBlock x:Name="LblCustomSize" Grid.Row="10" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0"/>
         <TextBox x:Name="TxtCustomSize" Grid.Row="10" Grid.Column="1" Margin="0,3"/>
 
-        <CheckBox x:Name="ChkRunAsAdmin" Grid.Row="11" Grid.Column="1" Margin="0,8,0,0" Foreground="#D8DEE6"/>
+        <CheckBox x:Name="ChkRunAsAdmin" Grid.Row="11" Grid.Column="1" Margin="0,8,0,0"/>
 
         <StackPanel Grid.Row="12" Grid.Column="0" Grid.ColumnSpan="3" Orientation="Horizontal"
                     HorizontalAlignment="Right" Margin="0,14,0,0">

@@ -2133,6 +2133,25 @@ public partial class DockWindow : Window
         window.Show();
     }
 
+    /// <summary>
+    /// Debug/verification hook (launched with --debug-settings): opens the
+    /// Settings window at startup so the window palette (light/dark) and the
+    /// dialogs can be checked without clicking through the tray menu.
+    /// </summary>
+    public void DebugOpenSettings() => OpenSettings();
+
+    /// <summary>
+    /// Debug/verification hook (launched with --debug-props[=N]): opens the
+    /// properties dialog of the item in slot N (default 0) at startup, so the
+    /// dialog palette can be checked without a right-click on the bar.
+    /// </summary>
+    public void DebugOpenItemProperties(int index)
+    {
+        if (index < 0 || index >= _slots.Count) return;
+        var item = _slots[index].Item;
+        if (item != null) OpenProperties(item);
+    }
+
     private void ShowAbout()
     {
         // The version is read from the running assembly instead of being typed into
@@ -2142,8 +2161,8 @@ public partial class DockWindow : Window
         string text = string.Format(L.Current.Get("About_Text"), version)
                     + "\n\n" + L.Current.Get("About_AIStatement");
         string title = L.Current.Get("About");
-        // The tray can raise this while the dock is hidden (auto-hide or
-        // Mostra/Nascondi): a message box owned by an invisible, non-activating
+        // The tray can raise this while the dock is hidden (auto-hide or the
+        // Show/Hide tray command): a message box owned by an invisible, non-activating
         // tool window would be unclickable, so fall back to an unowned dialog.
         if (IsVisible)
             MessageBox.Show(this, text, title, MessageBoxButton.OK, MessageBoxImage.Information);
@@ -2157,8 +2176,7 @@ public partial class DockWindow : Window
 
     private void ApplyDisplayMode()
     {
-        // Each mode owns the topmost band, so any hover lift is forgotten here.
-        _hoverTopmost = false;
+        // Each mode owns the topmost band, so any click lift is forgotten here.
         _lifted = false;
         _liftWatch?.Stop();
         var mode = _vm.Settings.DisplayMode;
@@ -2303,7 +2321,6 @@ public partial class DockWindow : Window
             }
 
             CheckForegroundYield();
-            RaiseForHover(pt);
             if (_vm.Settings.DisplayMode == DisplayMode.AutoHide)
                 EvaluateAutoHide(pt.x, pt.y);
         });
@@ -2354,7 +2371,6 @@ public partial class DockWindow : Window
         Logger.Info("Dock yielded: the click landed on another window.");
     }
 
-    private bool _hoverTopmost;
     /// <summary>True while the dock has been lifted above its resting z-order (click lift).</summary>
     private bool _lifted;
     /// <summary>Last foreground window seen by the yield check, to detect foreground changes.</summary>
@@ -2537,42 +2553,14 @@ public partial class DockWindow : Window
 
     /// <summary>
     /// In "Always visible" mode the dock is a plain window, so another app can end
-    /// up on top of it. The lift itself is triggered by a click on the dock (see
-    /// <see cref="RaiseForReceivedClick"/>); this handler only undoes it: once the pointer
-    /// leaves the visible bar band, the topmost band is handed back to its owner.
-    /// </summary>
-    private void RaiseForHover(NativeMethods.POINT pt)
-    {
-        if (_vm.Settings.DisplayMode != DisplayMode.AlwaysVisible) return;
-        if (!_autoHideVisible || _dragging) return;
-        DropLiftIfPointerLeftBar(pt);
-    }
-
-    /// <summary>
-    /// Hands the topmost band back once the pointer is outside the visible bar. Hit-test
-    /// against the visible bar, not the whole window rect: the window is longer and
-    /// thicker than the bar (it reserves room for the magnified row and for the
-    /// reflection/labels), and that margin is click-through, so leaving it must not count
-    /// as leaving the dock. Driven both by the cursor hook and by <see cref="LiftWatchTick"/>.
-    /// </summary>
-    private void DropLiftIfPointerLeftBar(NativeMethods.POINT pt)
-    {
-        if (_hoverTopmost && !GetVisibleBarScreenRect().Contains(pt.x, pt.y))
-        {
-            DropLift();
-            Logger.Info("Dock yielded: the pointer left the bar.");
-        }
-    }
-
-    /// <summary>
-    /// In "Always visible" mode the dock is a plain window, so another app can end
     /// up on top of it. The dock lifts itself back to the front (without activating
     /// it) only when a click is actually dispatched to it (see
     /// <see cref="MouseDispatchHook"/>): a click on a covering window never reaches
     /// the dock, so it can never steal focus from it. If the covering window is
     /// itself always-on-top, the lift goes into the topmost band instead (optional,
-    /// see <see cref="AppSettings.LiftAboveTopmost"/>) and is undone as soon as the
-    /// pointer leaves the dock.
+    /// see <see cref="AppSettings.LiftAboveTopmost"/>). The lift persists: it is
+    /// handed back only when the user clicks another window or activates one that
+    /// overlaps the bar, not when the pointer merely leaves it.
     /// </summary>
     private void RaiseForReceivedClick()
     {
@@ -2589,14 +2577,13 @@ public partial class DockWindow : Window
         // window behind instead of the always-on-top window really covering the dock.
         // That flipped the lift into the normal band, leaving the dock stuck underneath
         // the coverer. Lifting topmost unconditionally is the only reliable way to get
-        // over whatever is on top; it is undone as soon as the pointer leaves.
+        // over whatever is on top; the yield paths (click elsewhere / foreground
+        // overlap) hand it back later.
         bool aboveTopmost = _vm.Settings.LiftAboveTopmost;
         WindowService.RaiseToTop(hwnd, aboveTopmost);
-        // The flag means "this lift is temporary": it is handed back as soon as the
-        // pointer leaves the visible bar, whether or not the lift went into the topmost
-        // band. Keeping it tied to aboveTopmost left a plain lift in place forever when
-        // the option was off, so the next click could not re-assert anything.
-        _hoverTopmost = true;
+        // The lift persists (user request): it is handed back only when the user clicks
+        // another window (OnGlobalMouseClicked) or activates a window that overlaps the
+        // bar (CheckForegroundYield) — NOT when the pointer merely leaves the bar.
         _lifted = true;
         _liftedAt = DateTime.UtcNow;
         // Anchor the yield check to the foreground at lift time: without this the
@@ -2609,14 +2596,16 @@ public partial class DockWindow : Window
             : "Dock lifted above the window covering it (click reached the dock).");
     }
 
-    // While the dock is lifted, a timer re-checks what can end the lift: the pointer
-    // leaving the visible bar, and a foreground change. The low-level hooks cannot be the
-    // only source: a non-elevated process does not receive hook events for input that
-    // lands on an elevated window (Task Manager runs as administrator), so with such a
-    // window in front the hook path never reports the pointer leaving the bar and the
-    // lift is never released — the reported "the app does not come back to the front".
-    // GetCursorPos and GetForegroundWindow are plain reads and work across integrity
-    // levels, so the timer covers what the hook cannot see.
+    // While the dock is lifted, a timer re-checks what can end the lift: a foreground
+    // change. The low-level hooks cannot be the only source: a non-elevated process does
+    // not receive hook events for input that lands on an elevated window (Task Manager
+    // runs as administrator), so with such a window in front the click path never fires
+    // and the lift is never released — the reported "the app does not come back to the
+    // front". GetForegroundWindow is a plain read and works across integrity levels, so
+    // the timer covers what the hook cannot see. Note that the pointer leaving the bar
+    // deliberately does NOT end the lift anymore (user request): once raised by a click,
+    // the dock stays in front until the user clicks another window or activates one that
+    // overlaps the bar.
     private DispatcherTimer? _liftWatch;
 
     private void StartLiftWatch()
@@ -2636,7 +2625,6 @@ public partial class DockWindow : Window
     {
         if (!_lifted) { _liftWatch?.Stop(); return; }
         if (_menuOpen) return;   // the pointer is over the menu, not over the bar
-        if (NativeMethods.GetCursorPos(out var pt)) DropLiftIfPointerLeftBar(pt);
         CheckForegroundYield();
     }
 
@@ -2644,7 +2632,7 @@ public partial class DockWindow : Window
     /// In "Always visible" mode the dock must yield to a covering app window: once the
     /// user activates a window that overlaps the visible bar, the dock drops its lift and
     /// is placed <em>below</em> that window so the window can take focus even in the
-    /// overlapping zone (user request: "la barra deve cedere il passo"). Without this the
+    /// overlapping zone (the user asked for "the bar must step aside"). Without this the
     /// lifted dock sits at the top of the normal band and keeps swallowing clicks there.
     /// Driven both by the global cursor stream and by <see cref="LiftWatchTick"/>, so a
     /// foreground change is noticed even when the pointer never moves.
@@ -2695,7 +2683,6 @@ public partial class DockWindow : Window
     private void DropLift(IntPtr below = default)
     {
         _lifted = false;
-        _hoverTopmost = false;
         _liftWatch?.Stop();
         IntPtr handle = new WindowInteropHelper(this).Handle;
         if (handle == IntPtr.Zero) return;

@@ -125,7 +125,7 @@ public class AppSettings
     /// <summary>
     /// Tooltip background color as a hex value. Supports 6-digit (#RRGGBB) and
     /// 8-digit (#AARRGGBB) forms; the alpha channel is combined with the
-    /// TooltipOpacity setting (§11 "colore dello sfondo").
+    /// TooltipOpacity setting (§11 "background colour").
     /// </summary>
     public string TooltipBackgroundColor { get; set; } = "#1E242C";
 

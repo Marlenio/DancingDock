@@ -1,6 +1,7 @@
 using System.Threading;
 using System.Windows;
 using DancingDock.Services;
+using DancingDock.Themes;
 using DancingDock.ViewModels;
 using DancingDock.Views;
 
@@ -58,6 +59,11 @@ public partial class App : Application
 
         _viewModel.ExitRequested += () => Dispatcher.BeginInvoke(() => Shutdown());
 
+        // Window palette (Settings, item properties, dialogs) is resolved once at
+        // startup, before any window is created; the Settings window re-applies it
+        // live when the user changes the "Window theme" option.
+        WindowTheme.ApplySetting(_viewModel.Settings.UiTheme);
+
         _dockWindow = new DockWindow(_viewModel);
         _dockWindow.Show();
 
@@ -80,6 +86,44 @@ public partial class App : Application
             {
                 timer.Stop();
                 _dockWindow.DebugShowTooltip(idx);
+            };
+            timer.Start();
+        }
+
+        // Debug/verification hook: --debug-settings opens the Settings window a
+        // moment after startup, so the window palette (light/dark/auto) can be
+        // checked without going through the tray menu. --debug-props[=N] does the
+        // same for the item properties dialog of slot N.
+        if (e.Args.Contains("--debug-settings", StringComparer.OrdinalIgnoreCase))
+        {
+            var timer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(1200)
+            };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                _dockWindow?.DebugOpenSettings();
+            };
+            timer.Start();
+        }
+
+        string? props = null;
+        foreach (var a in e.Args)
+            if (a.StartsWith("--debug-props", StringComparison.OrdinalIgnoreCase)) { props = a; break; }
+        if (props != null)
+        {
+            int idx = 0;
+            int eq = props.IndexOf('=');
+            if (eq >= 0) int.TryParse(props.Substring(eq + 1), out idx);
+            var timer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(1200)
+            };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                _dockWindow?.DebugOpenItemProperties(idx);
             };
             timer.Start();
         }

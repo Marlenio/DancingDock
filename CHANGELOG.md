@@ -4,6 +4,57 @@ All notable changes to DancingDock are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.3.2.0] — Shared window theme, persistent click lift, wider dialogs
+
+### Added
+
+- **The "Window theme" option really themes the windows.** `AppSettings.UiTheme`
+  was stored but never read: every window kept whatever colours its XAML had.
+  `Themes/WindowTheme` now resolves it — *System* follows
+  `HKCU\...\Themes\Personalize\AppsUseLightTheme`, *Light* and *Dark* force one —
+  and merges the matching palette (`Themes/UiLight.xaml`, `Themes/UiDark.xaml`)
+  into every dialog: Settings, item properties, the input dialog and the Recycle
+  Bin icon editor. The caption follows the client area through
+  `DWMWA_USE_IMMERSIVE_DARK_MODE`, so a dark window no longer wears a white
+  title bar. Switching the option in the General tab repaints the open windows
+  immediately (no Apply needed, and Cancel reverts it); the dark palette brings
+  flat templates for the controls whose native Aero chrome is hard-wired to
+  light (fields, combos, buttons, checkboxes, radios, sliders). The dock window
+  itself is untouched: it is painted by the dock themes.
+- **Verification hooks `--debug-settings` and `--debug-props[=N]`.** Like the
+  existing `--debug-tooltip`, they open the Settings window and the properties
+  dialog of slot *N* shortly after startup, so the window palette can be checked
+  without clicking through the tray menu and the bar.
+
+### Changed
+
+- **The item-properties dialog follows the Settings window.** It was hard-coded
+  dark (`#2B313A` surface, `#D8DEE6` labels) while the Settings window was
+  always light, so the two dialogs looked like different applications. The
+  colours now come from the shared palette, and the shape-gallery cards in the
+  Appearance tab use palette keys instead of `SystemColors`, so they repaint on
+  a theme switch too.
+- **No more truncated labels in the dialogs.** The item-properties and Recycle
+  Bin icon dialogs sized their label column to a fixed 130 px, which cut off the
+  longer Italian strings ("Dimensione personalizzata (opzionale)", "Argomenti
+  riga di comando", "Comportamento al clic"). The column is now `Auto` and the
+  window sizes to its content, so the width follows the language; the field
+  column keeps `MinWidth=220`/`MaxWidth=300` so a long target path cannot stretch
+  the dialog and every item still opens at the same size (653 px in Italian).
+- **A click lift now persists.** Leaving the bar with the pointer no longer
+  drops it: the dock stays above the other windows until the user clicks
+  another window or activates one that covers the bar. `DropLiftIfPointerLeftBar`
+  and the hover-lift flag are gone; `_lifted` is the only lift state.
+- **The tray icon is the full artwork.** `tools/IconGen` used to redraw the small
+  sizes as a simplified picture (centre icon + bar), because thin outlines merge
+  into a blob at 16 px; that drawing is what the notification area showed. Every
+  size is now an area-filtered resample of the source file, so the tray icon, the
+  title bars and the executable all show the same three icons over the bar as the
+  artwork itself. The tray resource also grew from 48 px to a 64 px tight crop of
+  the opaque bounds, which fills the shell's 16/24 px slot instead of shrinking
+  inside it, and the `.ico` gained the 20 px entry the shell asks for in a few
+  contexts.
+
 ## [0.3.1.0] — Tooltip proximity, glass-bar width-only expansion, centred bar
 
 Refinements to the adaptive background bar and the hover tooltips: tooltips

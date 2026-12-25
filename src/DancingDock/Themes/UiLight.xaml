@@ -1,0 +1,43 @@
+<!--
+    Light palette for the application windows (Settings, item properties, dialogs).
+    Only brush keys: the light mode keeps the native WPF control look, so no
+    control templates are overridden here. WindowTheme swaps this dictionary with
+    UiDark.xaml when the user picks "dark" (or "auto" on a dark Windows theme).
+-->
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- Window surface and text -->
+    <SolidColorBrush x:Key="Brush.Window.Background" Color="#FFF0F0F0"/>
+    <SolidColorBrush x:Key="Brush.Text" Color="#FF101010"/>
+    <SolidColorBrush x:Key="Brush.Text.Muted" Color="#FF5F5F5F"/>
+    <SolidColorBrush x:Key="Brush.Text.Disabled" Color="#FF8A8A8A"/>
+
+    <!-- Input fields -->
+    <SolidColorBrush x:Key="Brush.Field.Background" Color="#FFFFFFFF"/>
+    <SolidColorBrush x:Key="Brush.Field.Background.Disabled" Color="#FFF5F5F5"/>
+    <SolidColorBrush x:Key="Brush.Field.Border" Color="#FFB6B6B6"/>
+    <SolidColorBrush x:Key="Brush.Field.Border.Hover" Color="#FF5B9BD5"/>
+
+    <!-- Buttons -->
+    <SolidColorBrush x:Key="Brush.Button.Background" Color="#FFE4E4E4"/>
+    <SolidColorBrush x:Key="Brush.Button.Background.Disabled" Color="#FFF0F0F0"/>
+    <SolidColorBrush x:Key="Brush.Button.Border" Color="#FFB6B6B6"/>
+
+    <!-- Accent / selection (matches the Windows accent used by SystemColors.Highlight) -->
+    <SolidColorBrush x:Key="Brush.Accent" Color="#FF0078D7"/>
+    <SolidColorBrush x:Key="Brush.Item.Hover" Color="#FFD6E9F8"/>
+    <SolidColorBrush x:Key="Brush.Item.Selected" Color="#FFCCE4F7"/>
+
+    <!-- Structure -->
+    <SolidColorBrush x:Key="Brush.Separator" Color="#FFC8C8C8"/>
+    <SolidColorBrush x:Key="Brush.Popup.Background" Color="#FFFFFFFF"/>
+    <SolidColorBrush x:Key="Brush.Tab.Selected" Color="#FFFFFFFF"/>
+    <SolidColorBrush x:Key="Brush.Tab.Hover" Color="#14000000"/>
+
+    <!-- Cards (shape gallery previews) -->
+    <SolidColorBrush x:Key="Brush.Card.Background" Color="#FFF0F0F0"/>
+    <SolidColorBrush x:Key="Brush.Card.Border" Color="#FFA0A0A0"/>
+    <SolidColorBrush x:Key="Brush.Card.Border.Selected" Color="#FF0078D7"/>
+
+</ResourceDictionary>

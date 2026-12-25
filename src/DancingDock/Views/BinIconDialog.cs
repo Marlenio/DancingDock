@@ -1,7 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
 using DancingDock.Models;
+using DancingDock.Themes;
 using DancingDock.ViewModels;
 using Microsoft.Win32;
 
@@ -9,9 +9,9 @@ namespace DancingDock.Views;
 
 /// <summary>
 /// Small editor for the Recycle Bin widget's two state icons: one shown when the
-/// bin is empty and one when it contains items. Uses the system colours so it
-/// matches the rest of the (light) UI. Leaving a field empty restores the drawn
-/// default bin for that state.
+/// bin is empty and one when it contains items. Colours come from the shared
+/// window palette, so it matches the Settings window in light and dark mode.
+/// Leaving a field empty restores the drawn default bin for that state.
 /// </summary>
 public class BinIconDialog : Window
 {
@@ -27,14 +27,18 @@ public class BinIconDialog : Window
         var loc = L.Current;
 
         Title = loc.Get("Widget_BinIcon_Title");
-        Width = 460;
-        SizeToContent = SizeToContent.Height;
+        MinWidth = 460;
+        SizeToContent = SizeToContent.WidthAndHeight;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ResizeMode = ResizeMode.NoResize;
+        WindowTheme.Register(this);
 
+        // Label column Auto + window sized to content: the labels are localized,
+        // a fixed 130 px column truncated the longer ones (same as in the item
+        // properties dialog). The field column keeps a minimum width.
         var grid = new Grid { Margin = new Thickness(16) };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 220, MaxWidth = 300 });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         int row = 0;
 
@@ -73,7 +77,7 @@ public class BinIconDialog : Window
         // A Grid needs an explicit RowDefinition per row, otherwise every child
         // collapses onto the same (zero-height) row and overlaps.
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var lbl = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center };
+        var lbl = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
         Grid.SetRow(lbl, row); Grid.SetColumn(lbl, 0);
         grid.Children.Add(lbl);
 

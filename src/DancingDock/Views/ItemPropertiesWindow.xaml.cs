@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using DancingDock.Models;
+using DancingDock.Themes;
 using DancingDock.ViewModels;
 using Microsoft.Win32;
 
@@ -18,6 +19,8 @@ public partial class ItemPropertiesWindow : Window
     public ItemPropertiesWindow(DockItem item, MainViewModel vm)
     {
         InitializeComponent();
+        // Same window palette as the Settings window (light/dark/auto).
+        WindowTheme.Register(this);
         _item = item;
         _vm = vm;
 

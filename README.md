@@ -7,7 +7,7 @@ A native Windows dockbar (dock / launcher bar) with glass 3D theming and Gaussia
 icon magnification, inspired by the classic desktop dock concept. Written in C#
 with WPF and raw Win32/Shell/DWM interop — no Electron, no web technologies.
 
-**Version:** 0.3.1.0 · **License:** Apache 2.0 · **Platform:** Windows 10/11 (x64, arm64)
+**Version:** 0.3.2.0 · **License:** Apache 2.0 · **Platform:** Windows 10/11 (x64, arm64)
 
 ## Features
 
@@ -54,6 +54,9 @@ with WPF and raw Win32/Shell/DWM interop — no Electron, no web technologies.
   recycle bin, each with its own click/right-click behavior.
 - **Settings window** — six tabs covering appearance, behavior, dock layout,
   themes, widgets and language, with live preview and reset-to-defaults.
+- **Light & dark dialogs** — the *Window theme* option (system / light / dark)
+  themes every window, title bar included; the dock itself is painted by its
+  own themes and is not affected.
 - **Tray icon** — native Shell_NotifyIcon with a right-click menu
   (show/hide, settings, lock, tooltips on/off, restart, exit) and
   double-click to toggle.

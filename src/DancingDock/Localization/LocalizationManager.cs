@@ -164,7 +164,7 @@ public class LocalizationManager : INotifyPropertyChanged
         ["Set_Monitor"] = "Monitor",
         ["Set_DisplayMode"] = "Display mode",
         ["Set_LiftAboveTopmost"] = "Lift the bar above always-on-top windows",
-        ["Set_LiftAboveTopmostHint"] = "In \"Always visible\" mode, clicking the bar raises it above windows that stay on top as well. The bar goes back behind as soon as the pointer leaves it, or when another window in the foreground covers it.",
+        ["Set_LiftAboveTopmostHint"] = "In \"Always visible\" mode, clicking the bar raises it above windows that stay on top as well. The bar stays in front until you click another window or a window in the foreground covers it.",
         ["Set_LiftAboveTopmostDisabledHint"] = "Only available with the \"Always visible\" mode: the other modes already keep the bar on top or hide it.",
         ["Mode_AlwaysVisible"] = "Always visible",
         ["Mode_AlwaysOnTop"] = "Always on top",
@@ -373,8 +373,8 @@ public class LocalizationManager : INotifyPropertyChanged
         ["BarHeight_Fixed"] = "Fissa (mensola stabile)",
         ["Set_BarCornerOverride"] = "Radius angoli barra personalizzato",
         ["Set_BarCorner"] = "Radius angoli barra (px)",
-        // Forme geometriche (indipendenti dal tema cromatico). I nomi delle
-        // forme restano in inglese come da richiesta dell'utente.
+        // Geometric shapes (independent from the colour theme). The shape names
+        // stay in English, as the user requested.
         ["Set_Shape"] = "Forma geometrica",
         ["Shape_Classic"] = "Classic",
         ["Shape_Capsule"] = "Capsule",
@@ -429,7 +429,7 @@ public class LocalizationManager : INotifyPropertyChanged
         ["Set_Monitor"] = "Monitor",
         ["Set_DisplayMode"] = "Modalità di visualizzazione",
         ["Set_LiftAboveTopmost"] = "Risolleva la barra sopra le finestre sempre in primo piano",
-        ["Set_LiftAboveTopmostHint"] = "Con la modalità \"Sempre visibile\", un click sulla barra la porta sopra anche le finestre che restano in primo piano. La barra torna dietro appena il puntatore esce dalla barra, o quando un'altra finestra in primo piano la copre.",
+        ["Set_LiftAboveTopmostHint"] = "Con la modalità \"Sempre visibile\", un click sulla barra la porta sopra anche le finestre che restano in primo piano. La barra resta davanti finché non clicchi un'altra finestra o finché una finestra in primo piano non la copre.",
         ["Set_LiftAboveTopmostDisabledHint"] = "Disponibile solo con la modalità \"Sempre visibile\": le altre modalità tengono già la barra in primo piano oppure la nascondono.",
         ["Mode_AlwaysVisible"] = "Sempre visibile",
         ["Mode_AlwaysOnTop"] = "Sempre in primo piano",
@@ -487,14 +487,14 @@ public class LocalizationManager : INotifyPropertyChanged
         ["Widget_NetDown"] = "Ricezione: {0}/s",
         ["Widget_BinEmpty"] = "Cestino (vuoto)",
         ["Widget_BinFull"] = "Cestino: {0} elementi",
-        // Righe info tooltip widget (dati live)
+        // Widget tooltip info lines (live data)
         ["Widget_InfoCpu"] = "CPU: {0}% · {1} core",
         ["Widget_InfoRam"] = "RAM: {0}% · {1} / {2} GB in uso",
         ["Widget_InfoDisk"] = "Disco {0}: {1}% usato · {2} liberi su {3}",
         ["Widget_InfoGpu"] = "{1}: {0}%",
         ["Widget_InfoNet"] = "Invio: {0}/s · Ricezione: {1}/s",
         ["Widget_InfoBinFull"] = "{0} elementi · {1}",
-        // Widget Proprietà → Colori
+        // Widget Properties → Colors
         ["Widget_Colors"] = "Colori",
         ["Widget_ColorDefault"] = "Predefinito",
         ["Widget_ColorRed"] = "Rosso",
@@ -508,12 +508,12 @@ public class LocalizationManager : INotifyPropertyChanged
         ["Widget_ColorGray"] = "Grigio",
         ["Widget_ColorBlack"] = "Nero",
         ["Widget_ColorWhite"] = "Bianco",
-        // Widget Proprietà → Primo piano / Sfondo, e il menu dei dischi del widget disco
+        // Widget Properties → Foreground / Background, and the Disk widget's drive menu
         ["Widget_Foreground"] = "Primo piano",
         ["Widget_Background"] = "Sfondo",
         ["Widget_DiskSelect"] = "Disco",
         ["Widget_GpuSelect"] = "GPU",
-        // Icone di stato del cestino
+        // Recycle Bin state icons
         ["Widget_BinIconMenu"] = "Icone cestino…",
         ["Widget_BinIcon_Title"] = "Icone del cestino",
         ["Widget_BinIconEmpty"] = "Icona cestino vuoto",

@@ -100,7 +100,7 @@ public class TooltipWindow : Window
             });
         }
 
-        // Background color (spec §11 "colore dello sfondo"). Supports #RRGGBB and
+        // Background color (spec §11 "background colour"). Supports #RRGGBB and
         // #AARRGGBB; the window-level TooltipOpacity still applies on top.
         Color bgColor = ParseColor(s.TooltipBackgroundColor, Color.FromArgb(0xE6, 0x1E, 0x24, 0x2C));
 

@@ -5,6 +5,7 @@ using System.Windows.Media;
 using DancingDock.Models;
 using DancingDock.Rendering;
 using DancingDock.Services;
+using DancingDock.Themes;
 using DancingDock.ViewModels;
 using Microsoft.Win32;
 
@@ -33,6 +34,8 @@ public partial class SettingsWindow : Window
     public SettingsWindow(MainViewModel vm)
     {
         InitializeComponent();
+        // Light/dark palette shared with the other dialogs (Themes/Ui*.xaml).
+        WindowTheme.Register(this);
         _vm = vm;
 
         Localize();
@@ -347,6 +350,15 @@ public partial class SettingsWindow : Window
         }
     }
 
+    /// <summary>
+    /// Tag of the selected item of the "Window theme" combo ("auto" / "light" /
+    /// "dark"), falling back to "auto" when nothing is selected yet.
+    /// </summary>
+    private static string ThemeTag(ComboBox combo)
+        => combo.SelectedItem is ComboBoxItem item
+            ? item.Tag?.ToString() ?? WindowTheme.SettingAuto
+            : WindowTheme.SettingAuto;
+
     private void UpdateSliderLabels()
     {
         TxtIconSize.Text = ((int)SldIconSize.Value).ToString();
@@ -406,6 +418,16 @@ public partial class SettingsWindow : Window
 
         // The "lift above always-on-top" option only applies to "Always visible".
         CmbDisplayMode.SelectionChanged += (_, _) => { if (!_loading) SyncLiftAboveTopmostEnabled(); };
+
+        // Window theme: applied the moment it is picked, so the change is visible
+        // on this window (and on any other open dialog) without pressing Apply.
+        // Cancel reverts it through the settings snapshot.
+        CmbUiTheme.SelectionChanged += (_, _) =>
+        {
+            if (_loading) return;
+            _vm.Settings.UiTheme = ThemeTag(CmbUiTheme);
+            WindowTheme.ApplySetting(_vm.Settings.UiTheme);
+        };
 
         // Appearance sliders apply in real time so the running dock updates live.
         foreach (var slider in new[] { SldIconSize, SldSpacing, SldMaxSize, SldDuration, SldLift })
@@ -574,9 +596,11 @@ public partial class SettingsWindow : Window
                 CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(6),
                 Margin = new Thickness(0, 0, 8, 8),
-                Background = SystemColors.ControlBrush,
                 Child = new StackPanel { Children = { preview, label } },
             };
+            // Palette keys, not SystemColors: the cards repaint when the window
+            // theme switches between light and dark.
+            frame.SetResourceReference(Border.BackgroundProperty, WindowTheme.CardBackgroundKey);
 
             var captured = shape;
             frame.MouseLeftButtonUp += (_, _) => SelectShape(captured);
@@ -593,9 +617,9 @@ public partial class SettingsWindow : Window
         foreach (var (shape, frame) in _shapeFrames)
         {
             bool selected = shape == _vm.Settings.ActiveShape;
-            frame.BorderBrush = selected
-                ? SystemColors.HighlightBrush
-                : SystemColors.ControlDarkBrush;
+            frame.SetResourceReference(Border.BorderBrushProperty, selected
+                ? WindowTheme.CardBorderSelectedKey
+                : WindowTheme.CardBorderKey);
         }
     }
 
@@ -754,7 +778,8 @@ public partial class SettingsWindow : Window
         var s = _vm.Settings;
 
         s.Language = CmbLanguage.SelectedItem is ComboBoxItem li ? li.Tag?.ToString() ?? "" : "";
-        s.UiTheme = CmbUiTheme.SelectedItem is ComboBoxItem ui ? ui.Tag?.ToString() ?? "auto" : "auto";
+        s.UiTheme = ThemeTag(CmbUiTheme);
+        WindowTheme.ApplySetting(s.UiTheme);
         s.AutoStart = ChkAutoStart.IsChecked == true;
 
         s.IconSize = SldIconSize.Value;
@@ -876,6 +901,9 @@ public partial class SettingsWindow : Window
             }
             _vm.SetTheme(_activeThemeSnapshot);
 
+            // The window palette follows the restored setting too.
+            WindowTheme.ApplySetting(_vm.Settings.UiTheme);
+
             _vm.RaiseSettingsChanged();
         }
         catch (Exception ex)
@@ -968,6 +996,7 @@ public partial class SettingsWindow : Window
         _vm.Config.CustomThemes.Clear();
         _vm.SetTheme(_vm.Settings.ActiveTheme);
         ApplyAutoStart(_vm.Settings.AutoStart);
+        WindowTheme.ApplySetting(_vm.Settings.UiTheme);
         _vm.Save();
         _vm.RaiseSettingsChanged();
         Close();

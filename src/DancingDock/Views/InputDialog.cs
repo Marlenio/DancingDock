@@ -1,6 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
+using DancingDock.Themes;
 
 namespace DancingDock.Views;
 
@@ -20,7 +20,8 @@ public class InputDialog : Window
         SizeToContent = SizeToContent.Height;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ResizeMode = ResizeMode.NoResize;
-        Background = new SolidColorBrush(Color.FromRgb(0x2B, 0x31, 0x3A));
+        // Surface, text and field colours come from the shared window palette.
+        WindowTheme.Register(this);
 
         var panel = new StackPanel { Margin = new Thickness(16) };
 
