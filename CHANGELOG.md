@@ -4,6 +4,45 @@ All notable changes to DancingDock are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.3.2.1] — Shared reflection, readable tooltip opacity, live magnification centring
+
+### Changed
+
+- **The reflection belongs to the dock, not to the theme.** The *Reflection*
+  controls (enable, gap under the icons, width) used to be written into the active
+  theme as a custom-theme override, so switching theme changed the mirror and its
+  distance. They now live in `AppSettings` (`ReflectionEnabled`, `ReflectionGap`,
+  `ReflectionWidthScale`) and `MainViewModel.WithSharedReflection` stamps them onto
+  every theme the app hands out, so all six themes, and any custom or imported one,
+  show the same reflection. The height ratio and the opacity stay per theme, they
+  are part of the theme's look. A config written before this keeps its values: the
+  shared settings are seeded once from the active theme, which used to carry them.
+- **Edge distance range is now -10 to 300 px** (slider and typed value, through
+  `AppSettings.EdgeDistanceMin`/`Max`) instead of -500 to 500, which let the dock be
+  pushed far off-screen with no way back.
+- **The Settings window is 610 px wide** (was 560) and the four buttons of the
+  *Widgets* tab sit in a `WrapPanel`: in Italian ("Ripristina tutte le
+  impostazioni") a horizontal row ran past the window edge and the last button was
+  cut off.
+
+### Fixed
+
+- **The tooltip opacity setting now does something visible.** The tooltip is a
+  layered window (per-pixel alpha), and the transparency was set as
+  `Window.Opacity`, which the compositor does not honour there: the bubble stayed
+  solid at any value, and where it did change it faded the text along with the
+  background. The factor now multiplies the alpha of the bubble's background,
+  border and shadow, and the label stays fully opaque, so a low opacity gives a
+  readable translucent bubble. Measured over a bright test colour: green channel
+  245 at 100%, 114 at 25%.
+- **The magnification live preview re-places the dock.** Changing *Maximum
+  magnification* (or any engine control) before pressing *Apply* resized the dock
+  window but left its origin where it was, so at a high scale the bar was no longer
+  centred and at a low scale part of it fell outside the new bounds.
+  `OnMagnificationPreview` now runs the same `RebuildAndReposition` path that Apply
+  uses: dragging the slider from 100% to 200% keeps the window centred on the
+  monitor (centre x stays 1720 on a 3440 px screen, width 1712 to 3162).
+
 ## [0.3.2.0] — Shared window theme, persistent click lift, wider dialogs
 
 ### Added

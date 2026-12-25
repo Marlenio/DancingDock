@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Settings"
         Icon="pack://application:,,,/Assets/DancingDock-Tray.png"
-        Width="560"
+        Width="610"
         Height="640"
         WindowStartupLocation="CenterScreen"
         ResizeMode="CanResize">
@@ -234,7 +234,7 @@
                         <ComboBox x:Name="CmbMonitor" Margin="0,0,0,12"/>
 
                         <TextBlock x:Name="LblDistance" FontWeight="SemiBold" Margin="0,8,0,4"/>
-                        <Slider x:Name="SldDistance" Minimum="-500" Maximum="500" Margin="0,0,0,4"/>
+                        <Slider x:Name="SldDistance" Minimum="-10" Maximum="300" TickFrequency="5" Margin="0,0,0,4"/>
                         <TextBox x:Name="TxtDistance" Margin="0,0,0,12"/>
 
                         <TextBlock x:Name="LblOffset" FontWeight="SemiBold" Margin="0,8,0,4"/>
@@ -310,12 +310,15 @@
                         <TextBlock x:Name="LblData" FontWeight="SemiBold" Margin="0,12,0,4"/>
                         <TextBlock x:Name="TxtConfigPath" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8"/>
 
-                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
-                            <Button x:Name="BtnExport" Padding="12,5" Margin="0,0,8,0"/>
-                            <Button x:Name="BtnImport" Padding="12,5" Margin="0,0,8,0"/>
-                            <Button x:Name="BtnReset" Padding="12,5" Margin="0,0,8,0"/>
-                            <Button x:Name="BtnClearIconCache" Padding="12,5"/>
-                        </StackPanel>
+                        <!-- WrapPanel: the four labels are long in Italian ("Ripristina
+                             tutte le impostazioni") and a horizontal StackPanel clipped
+                             the last button past the window edge. -->
+                        <WrapPanel Margin="0,4,0,0">
+                            <Button x:Name="BtnExport" Padding="12,5" Margin="0,0,8,4"/>
+                            <Button x:Name="BtnImport" Padding="12,5" Margin="0,0,8,4"/>
+                            <Button x:Name="BtnReset" Padding="12,5" Margin="0,0,8,4"/>
+                            <Button x:Name="BtnClearIconCache" Padding="12,5" Margin="0,0,8,4"/>
+                        </WrapPanel>
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>

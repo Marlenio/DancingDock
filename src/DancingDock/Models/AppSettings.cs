@@ -78,6 +78,19 @@ public class AppSettings
     /// <summary>Show the on-dock performance/geometry overlay.</summary>
     public bool DiagnosticMode { get; set; } = false;
 
+    // Mirror reflection. These three live here rather than on DockTheme on purpose:
+    // the reflection is a property of the dock, so the same flag, gap and width
+    // apply to every colour theme and switching theme never changes them. They are
+    // nullable because a config written before they moved out of the theme has no
+    // such fields: null means "not set yet", and MainViewModel then seeds them from
+    // the active theme, which used to carry them, so an existing setup keeps its look.
+    /// <summary>Draw the mirror reflection under icons and widgets.</summary>
+    public bool? ReflectionEnabled { get; set; }
+    /// <summary>Gap in pixels between an element and the top of its reflection.</summary>
+    public double? ReflectionGap { get; set; }
+    /// <summary>Reflection width relative to the element (1.0 = same width).</summary>
+    public double? ReflectionWidthScale { get; set; }
+
     // Hover / launch effects
     public HoverEffect DefaultHoverEffect { get; set; } = HoverEffect.Zoom;
     public HoverEffect DefaultLaunchEffect { get; set; } = HoverEffect.Bounce;
@@ -88,7 +101,14 @@ public class AppSettings
     // Positioning
     public DockEdge Edge { get; set; } = DockEdge.Bottom;
     public DockAlignment Alignment { get; set; } = DockAlignment.Center;
+    /// <summary>
+    /// Distance from the screen edge in pixels. Negative values slide the dock under
+    /// the taskbar or off the edge; the range the Settings window offers is
+    /// <see cref="EdgeDistanceMin"/>..<see cref="EdgeDistanceMax"/>.
+    /// </summary>
     public int EdgeDistance { get; set; } = 8;
+    public const int EdgeDistanceMin = -10;
+    public const int EdgeDistanceMax = 300;
     public int Offset { get; set; } = 0;
     /// <summary>Monitor device name, or empty for the primary monitor.</summary>
     public string MonitorName { get; set; } = string.Empty;

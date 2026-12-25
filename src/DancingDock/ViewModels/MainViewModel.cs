@@ -90,7 +90,14 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         foreach (var item in Config.Items)
             Items.Add(item);
 
-        ActiveTheme = ThemeLibrary.GetTheme(Settings.ActiveTheme, Config.CustomThemes);
+        var startupTheme = ThemeLibrary.GetTheme(Settings.ActiveTheme, Config.CustomThemes);
+        // Configs written before the reflection settings moved out of the theme keep
+        // the values there: seed the shared settings once so an existing setup keeps
+        // the gap and width the user dialled in instead of snapping back to defaults.
+        Settings.ReflectionEnabled ??= startupTheme.ReflectionEnabled;
+        Settings.ReflectionGap ??= startupTheme.ReflectionGap;
+        Settings.ReflectionWidthScale ??= startupTheme.ReflectionWidthScale;
+        ActiveTheme = WithSharedReflection(startupTheme);
 
         RunningAppService.SetItems(Items);
         RunningAppService.SetShowNonDocked(Settings.ShowOpenNonDockedApps);
@@ -220,7 +227,7 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
     public void SetTheme(string themeName, bool persist)
     {
         Settings.ActiveTheme = themeName;
-        ActiveTheme = ThemeLibrary.GetTheme(themeName, Config.CustomThemes);
+        ActiveTheme = WithSharedReflection(ThemeLibrary.GetTheme(themeName, Config.CustomThemes));
         if (persist) Save();
     }
 
@@ -231,7 +238,37 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             if (!all.Any(a => a.Name == t.Name)) all.Add(t);
         }
-        return all;
+        return all.Select(WithSharedReflection).ToList();
+    }
+
+    /// <summary>
+    /// Stamps the shared reflection settings onto a theme. The mirror is a property
+    /// of the dock, not of the colour theme: the enable flag, the gap under the
+    /// icons and the width are the same for every theme, so switching theme never
+    /// changes them. The visuals keep reading the theme object, so every theme the
+    /// app hands out (the active one, the gallery list) gets these values applied.
+    /// </summary>
+    private DockTheme WithSharedReflection(DockTheme theme)
+    {
+        var s = Settings;
+        theme.ReflectionEnabled = s.ReflectionEnabled ?? true;
+        theme.ReflectionGap = Math.Max(0, s.ReflectionGap ?? 0);
+        theme.ReflectionWidthScale = Math.Max(0.1, s.ReflectionWidthScale ?? 1.0);
+        return theme;
+    }
+
+    /// <summary>
+    /// Updates the shared reflection settings and repaints: the active theme is
+    /// replaced with a patched copy so ThemeChanged fires and the dock re-measures
+    /// the mirror strip.
+    /// </summary>
+    public void SetSharedReflection(bool enabled, double gap, double widthScale)
+    {
+        var s = Settings;
+        s.ReflectionEnabled = enabled;
+        s.ReflectionGap = Math.Max(0, gap);
+        s.ReflectionWidthScale = Math.Max(0.1, widthScale);
+        ActiveTheme = WithSharedReflection(ActiveTheme.Clone());
     }
 
     public void SaveCustomTheme(DockTheme theme) => SaveCustomTheme(theme, persist: true);
@@ -299,7 +336,7 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         Items.Clear();
         foreach (var item in imported.Items) Items.Add(item);
         Loc.SetLanguage(imported.Settings.Language);
-        ActiveTheme = ThemeLibrary.GetTheme(imported.Settings.ActiveTheme, imported.CustomThemes);
+        ActiveTheme = WithSharedReflection(ThemeLibrary.GetTheme(imported.Settings.ActiveTheme, imported.CustomThemes));
         Save();
         ItemsChanged?.Invoke();
         SettingsChanged?.Invoke();

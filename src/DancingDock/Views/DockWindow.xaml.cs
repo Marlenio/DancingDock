@@ -3345,11 +3345,15 @@ public partial class DockWindow : Window
     /// <summary>
     /// Live preview for the magnification engine settings: refreshes cached
     /// layout metrics and engine parameters without rebuilding the visuals.
+    /// The window has to be re-placed as well: ComputeLayoutMetrics resizes it from
+    /// the magnified total, so without PositionDock the bar keeps its old origin and
+    /// ends up off-centre at a high max scale or clipped by the new bounds at a low
+    /// one — until the user pressed Apply, which rebuilt and repositioned everything.
     /// </summary>
     private void OnMagnificationPreview()
     {
         if (!_loaded) return;
-        ComputeLayoutMetrics();
+        RebuildAndReposition();
         ApplyEdgeAnchoringToVisuals();
         if (_pointerActive || _engine.Activation > 0) EnsureRenderLoop();
     }

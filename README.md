@@ -7,7 +7,7 @@ A native Windows dockbar (dock / launcher bar) with glass 3D theming and Gaussia
 icon magnification, inspired by the classic desktop dock concept. Written in C#
 with WPF and raw Win32/Shell/DWM interop — no Electron, no web technologies.
 
-**Version:** 0.3.2.0 · **License:** Apache 2.0 · **Platform:** Windows 10/11 (x64, arm64)
+**Version:** 0.3.2.1 · **License:** Apache 2.0 · **Platform:** Windows 10/11 (x64, arm64)
 
 ## Features
 
@@ -15,6 +15,8 @@ with WPF and raw Win32/Shell/DWM interop — no Electron, no web technologies.
   in the taskbar, never steals focus (Alt+Tab safe), and stays out of your way.
 - **Glass 3D theme with dynamic reflections** — icons sit on a glass pedestal with
   edge lighting, soft shadow and a real mirrored reflection that fades with distance.
+  The reflection's on/off state, its gap under the icons and its width are dock-wide
+  settings shared by every theme, so switching theme never changes the mirror.
 - **Continuous wave magnification** — a centralized engine scales icons as a
   smooth function of the cursor distance (raised-cosine, Gaussian or smoothstep
   falloff); the row position is a deterministic function of the scales and a

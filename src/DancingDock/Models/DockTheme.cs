@@ -30,7 +30,10 @@ public class DockTheme : INotifyPropertyChanged
     public double ShadowBlur { get; set; } = 12;
     public string ShadowColor { get; set; } = "#000000";
 
-    // Reflection
+    // Reflection. Enabled/gap/width are stamped over by the shared values in
+    // AppSettings (MainViewModel.WithSharedReflection): the mirror belongs to the
+    // dock, so it must not change when the user switches theme. The height ratio and
+    // the opacity stay per theme, they are part of the theme's look.
     public bool ReflectionEnabled { get; set; } = true;
     public double ReflectionHeightRatio { get; set; } = 0.35;
     public double ReflectionOpacity { get; set; } = 0.35;

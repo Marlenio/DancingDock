@@ -210,13 +210,13 @@ public partial class SettingsWindow : Window
             ? Clamp(s.BarCornerRadiusOverride.Value, SldBarCorner)
             : 0;
 
-        // Reflection (theme-level): gap and width apply to icons and widgets alike.
-        var activeTheme = _vm.ActiveTheme;
-        ChkReflectionEnabled.IsChecked = activeTheme.ReflectionEnabled;
-        SldReflectionGap.IsEnabled = activeTheme.ReflectionEnabled;
-        SldReflectionWidth.IsEnabled = activeTheme.ReflectionEnabled;
-        SldReflectionGap.Value = Clamp(activeTheme.ReflectionGap, SldReflectionGap);
-        SldReflectionWidth.Value = Clamp(activeTheme.ReflectionWidthScale * 100, SldReflectionWidth);
+        // Reflection: shared by every theme (AppSettings), not a theme property.
+        bool reflectionOn = s.ReflectionEnabled ?? true;
+        ChkReflectionEnabled.IsChecked = reflectionOn;
+        SldReflectionGap.IsEnabled = reflectionOn;
+        SldReflectionWidth.IsEnabled = reflectionOn;
+        SldReflectionGap.Value = Clamp(s.ReflectionGap ?? 0, SldReflectionGap);
+        SldReflectionWidth.Value = Clamp((s.ReflectionWidthScale ?? 1.0) * 100, SldReflectionWidth);
         TxtReflectionGap.Text = ((int)SldReflectionGap.Value).ToString();
         TxtReflectionWidth.Text = ((int)SldReflectionWidth.Value) + "%";
 
@@ -720,21 +720,18 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Writes the reflection enable toggle and gap/width sliders into the active
-    /// theme and persists them as a custom-theme override (same name wins over the
-    /// built-in), so the running dock picks the values up live for both icons and
-    /// widgets.
+    /// Writes the reflection enable toggle and gap/width sliders into the shared
+    /// reflection settings, which every theme reads, so the running dock picks the
+    /// values up live for both icons and widgets and no theme switch changes them.
     /// </summary>
     private void ApplyReflectionSettings()
     {
-        var theme = _vm.ActiveTheme.Clone();
-        theme.ReflectionEnabled = ChkReflectionEnabled.IsChecked == true;
-        theme.ReflectionGap = SldReflectionGap.Value;
-        theme.ReflectionWidthScale = SldReflectionWidth.Value / 100.0;
-        // Update the live theme (fires ThemeChanged → dock repaints) but coalesce
-        // the disk write: dragging a slider fires this on every value change.
-        _vm.SaveCustomTheme(theme, persist: false);
-        _vm.SetTheme(theme.Name, persist: false);
+        // Dragging a slider fires this on every value change, so the disk write is
+        // coalesced by SaveDebounced.
+        _vm.SetSharedReflection(
+            ChkReflectionEnabled.IsChecked == true,
+            SldReflectionGap.Value,
+            SldReflectionWidth.Value / 100.0);
         _vm.SaveDebounced();
     }
 
@@ -785,6 +782,7 @@ public partial class SettingsWindow : Window
         s.IconSize = SldIconSize.Value;
         s.IconSpacing = SldSpacing.Value;
         ApplyBarSettings();
+        ApplyReflectionSettings();
 
         s.MagnificationEnabled = ChkMagnification.IsChecked == true;
         s.MaxIconSize = SldMaxSize.Value;
@@ -797,9 +795,10 @@ public partial class SettingsWindow : Window
         if (_edgeTouched && CmbEdge.SelectedItem is ComboBoxItem ei && ei.Tag is DockEdge edge) s.Edge = edge;
         if (_alignTouched && CmbAlignment.SelectedItem is ComboBoxItem ai && ai.Tag is DockAlignment align) s.Alignment = align;
         if (CmbMonitor.SelectedItem is ComboBoxItem mi) s.MonitorName = mi.Tag?.ToString() ?? "";
-        // Negative distance is allowed so the dock can slide under the taskbar or off
-        // the screen edge (only a sliver stays visible).
-        if (int.TryParse(TxtDistance.Text, out int distance)) s.EdgeDistance = Math.Clamp(distance, -500, 500);
+        // The distance range the Position tab offers: -10 (a sliver tucked past the
+        // edge) up to 300 px away from it.
+        if (int.TryParse(TxtDistance.Text, out int distance))
+            s.EdgeDistance = Math.Clamp(distance, AppSettings.EdgeDistanceMin, AppSettings.EdgeDistanceMax);
         // Clamp like EdgeDistance: an unbounded typed Offset can move the dock
         // entirely off-screen with no way back except editing config.json.
         if (int.TryParse(TxtOffset.Text, out int offset)) s.Offset = Math.Clamp(offset, -4000, 4000);
@@ -861,7 +860,8 @@ public partial class SettingsWindow : Window
         s.LiftAmount = SldLift.Value;
         if (_edgeTouched && CmbEdge.SelectedItem is ComboBoxItem ei && ei.Tag is DockEdge edge) s.Edge = edge;
         if (_alignTouched && CmbAlignment.SelectedItem is ComboBoxItem ai && ai.Tag is DockAlignment align) s.Alignment = align;
-        if (int.TryParse(TxtDistance.Text, out int d)) s.EdgeDistance = Math.Clamp(d, -500, 500);
+        if (int.TryParse(TxtDistance.Text, out int d))
+            s.EdgeDistance = Math.Clamp(d, AppSettings.EdgeDistanceMin, AppSettings.EdgeDistanceMax);
         if (int.TryParse(TxtOffset.Text, out int o)) s.Offset = o;
         _vm.RaiseSettingsChanged();
     }
@@ -989,9 +989,9 @@ public partial class SettingsWindow : Window
             return;
 
         _vm.Config.Settings = new AppSettings();
-        // A true "restore all" must also drop the custom-theme overrides (the
-        // reflection sliders write them) and re-resolve the built-in default
-        // theme, and sync the autostart Run key with the reset default —
+        // A true "restore all" must also drop the custom-theme overrides — older
+        // builds stored the reflection values there — and re-resolve the built-in
+        // default theme, and sync the autostart Run key with the reset default,
         // otherwise a previously enabled autostart silently survives the reset.
         _vm.Config.CustomThemes.Clear();
         _vm.SetTheme(_vm.Settings.ActiveTheme);

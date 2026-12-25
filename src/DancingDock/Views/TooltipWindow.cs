@@ -39,10 +39,14 @@ public class TooltipWindow : Window
         var s = vm.Settings;
 
         // User-configurable look (Settings → Behavior).
+        // The opacity has to be baked into the brushes: this is a layered window
+        // (AllowsTransparency, per-pixel alpha), and the compositor ignores
+        // Window.Opacity there, so setting it left the tooltip fully solid at any
+        // value. It fades the bubble — background, border and shadow — and not the
+        // text, so a low opacity still leaves the label readable.
         double opacity = Math.Clamp(s.TooltipOpacity, 0.2, 1.0);
         double fontSize = Math.Clamp(s.TooltipFontSize, 8, 24);
         Color fontColor = ParseColor(s.TooltipFontColor, Color.FromRgb(0xF2, 0xF5, 0xF9));
-        Opacity = opacity;
 
         var panel = new StackPanel { Margin = new Thickness(10, 8, 10, 8) };
 
@@ -101,21 +105,23 @@ public class TooltipWindow : Window
         }
 
         // Background color (spec §11 "background colour"). Supports #RRGGBB and
-        // #AARRGGBB; the window-level TooltipOpacity still applies on top.
+        // #AARRGGBB; the TooltipOpacity factor multiplies whatever alpha that colour
+        // carries, so an opaque background still fades and a semi-transparent one
+        // fades further.
         Color bgColor = ParseColor(s.TooltipBackgroundColor, Color.FromArgb(0xE6, 0x1E, 0x24, 0x2C));
 
         var border = new Border
         {
-            Background = new SolidColorBrush(bgColor),
+            Background = new SolidColorBrush(WithAlpha(bgColor, opacity)),
             CornerRadius = new CornerRadius(8),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF)),
+            BorderBrush = new SolidColorBrush(WithAlpha(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF), opacity)),
             BorderThickness = new Thickness(1),
             Child = panel,
             Effect = new System.Windows.Media.Effects.DropShadowEffect
             {
                 BlurRadius = 12,
                 ShadowDepth = 2,
-                Opacity = 0.5
+                Opacity = 0.5 * opacity
             }
         };
 
