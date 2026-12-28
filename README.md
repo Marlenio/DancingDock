@@ -125,8 +125,6 @@ backup is maintained automatically. Logs are in `Logs\`, cached icons in `IconCa
 
 ## Known limitations
 
-- Custom icons support ICO, PNG, JPEG and BMP. WEBP and SVG files cannot be
-  decoded by WPF and are not supported as custom icons.
 - The dock is a topmost overlay; a few exclusive-fullscreen applications may
   briefly cover it (the dock detects fullscreen and can hide automatically).
 - Running-app matching relies on executable paths and AppUserModelIDs; very
