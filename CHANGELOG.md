@@ -4,6 +4,60 @@ All notable changes to DancingDock are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.3.3.0] — Dock-wide hover and launch effects, one-colour windows and tray menu
+
+### Changed
+
+- **Hover and launch effects are dock options now, not per-item ones.** The two
+  pickers in *Modifica Proprietà* are gone; the *Animazioni* tab of the Settings
+  window has a new **Effetti al passaggio e all'avvio** section with one pair of
+  choices that applies to the whole bar. This also fixes what the old pickers
+  promised: the per-item hover effect was never read by the render loop, so
+  changing it did nothing, and the launch effect only existed per icon. The choice
+  is applied live — the next hover or click uses it, no restart, no Apply button.
+- **Widgets animate like icons.** `WidgetVisual` gained the lift, swing, opacity
+  and glow layers the icons already had (both now implement `IDockAnimatable`), and
+  takes the same edge-anchored lift direction, so Bounce, Lift, Swing, Fade, Glow
+  and Zoom move a clock or a network widget away from the screen edge instead of
+  doing nothing. A launch glow on a widget falls back to its glow layer, since a
+  widget has no halo.
+- **The tray menu is one flat surface.** The notification-area menu was a native
+  Win32 `TrackPopupMenu`, so it mixed the system's grey icon gutter and grey hover
+  bar with a white background. `TrayService` now builds a WPF `ContextMenu`
+  (`Themes/UiMenu.xaml` + `MenuTheme`) that merges the window palette it is opened
+  with: one background (`Brush.Popup.Background`), one hairline border, accent
+  check mark, hairline separator, accent-tinted hover, in light and dark. It also
+  follows the app's language and can be opened while the dock is hidden.
+- **The Settings window (and every themed window) is one colour top to bottom.**
+  Two things made it look two-tone: Windows painted its own caption (a warm beige
+  in light mode, near-black in dark) above the palette-coloured client area, and in
+  light mode the `TabControl` still used its default white content panel inside the
+  grey window. `WindowTheme.ApplyCaption` now pins `DWMWA_CAPTION_COLOR`,
+  `DWMWA_TEXT_COLOR` and `DWMWA_BORDER_COLOR` to the palette brushes (older Windows
+  rejects the attributes and keeps the immersive-dark behaviour), and `UiLight.xaml`
+  gained the flat `TabControl` style the dark palette already had. The selected tab
+  is a soft wash with the accent underline instead of a white card. Measured on
+  screen: caption, tab strip, content and button bar all `#F0F0F0` in light, all
+  `#2B313A` in dark; input fields stay one step darker/lighter on purpose.
+
+### Compatibility
+
+- `DockItem.HoverEffect` / `LaunchEffect` stay in the model so an older
+  `config.json` still loads, but nothing reads them any more.
+
+### Added
+
+- `--debug-effect=<effect>` (or `widget:<effect>`, optional `@<delay ms>`) plays one
+  effect on the first icon or widget, which is how the animations above were
+  captured frame by frame.
+- **`scripts/release.ps1`: one command per release.** It stops the running dock,
+  runs the tests, publishes `dist/self-contained` (app + full .NET/WPF runtime) and
+  `dist/framework-dependent` (app only, for machines that already have the .NET
+  Desktop Runtime), strips the `.pdb` files and writes the two archives
+  `DancingDock<version>_Windows_x64.zip` and
+  `DancingDock<version>_Windows_x64_no_runtime.zip`, taking `<version>` from the
+  project file. Part of every release from now on; `dist/` stays out of git.
+
 ## [0.3.2.1] — Shared reflection, readable tooltip opacity, live magnification centring
 
 ### Changed

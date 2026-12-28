@@ -38,8 +38,6 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <TextBlock x:Name="LblName" Grid.Row="0" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0"/>
@@ -68,18 +66,14 @@
         <TextBlock x:Name="LblClickBehavior" Grid.Row="7" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0"/>
         <ComboBox x:Name="CmbClickBehavior" Grid.Row="7" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,3"/>
 
-        <TextBlock x:Name="LblHoverEffect" Grid.Row="8" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0"/>
-        <ComboBox x:Name="CmbHoverEffect" Grid.Row="8" Grid.Column="1" Margin="0,3"/>
+        <!-- No hover/launch effect pickers here any more: they are dock-wide options
+             in Settings ▸ Animations, applied to every icon and widget. -->
+        <TextBlock x:Name="LblCustomSize" Grid.Row="8" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0"/>
+        <TextBox x:Name="TxtCustomSize" Grid.Row="8" Grid.Column="1" Margin="0,3"/>
 
-        <TextBlock x:Name="LblLaunchEffect" Grid.Row="9" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0"/>
-        <ComboBox x:Name="CmbLaunchEffect" Grid.Row="9" Grid.Column="1" Margin="0,3"/>
+        <CheckBox x:Name="ChkRunAsAdmin" Grid.Row="9" Grid.Column="1" Margin="0,8,0,0"/>
 
-        <TextBlock x:Name="LblCustomSize" Grid.Row="10" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0"/>
-        <TextBox x:Name="TxtCustomSize" Grid.Row="10" Grid.Column="1" Margin="0,3"/>
-
-        <CheckBox x:Name="ChkRunAsAdmin" Grid.Row="11" Grid.Column="1" Margin="0,8,0,0"/>
-
-        <StackPanel Grid.Row="12" Grid.Column="0" Grid.ColumnSpan="3" Orientation="Horizontal"
+        <StackPanel Grid.Row="10" Grid.Column="0" Grid.ColumnSpan="3" Orientation="Horizontal"
                     HorizontalAlignment="Right" Margin="0,14,0,0">
             <Button x:Name="BtnOk" IsDefault="True" Padding="18,5" Margin="0,0,8,0"/>
             <Button x:Name="BtnCancel" IsCancel="True" Padding="18,5"/>

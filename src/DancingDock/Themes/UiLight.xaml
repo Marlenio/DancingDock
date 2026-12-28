@@ -32,8 +32,17 @@
     <!-- Structure -->
     <SolidColorBrush x:Key="Brush.Separator" Color="#FFC8C8C8"/>
     <SolidColorBrush x:Key="Brush.Popup.Background" Color="#FFFFFFFF"/>
-    <SolidColorBrush x:Key="Brush.Tab.Selected" Color="#FFFFFFFF"/>
+    <!-- The selected tab is a soft wash, not a white card: the window is one flat
+         surface and the accent underline already marks the selection. -->
+    <SolidColorBrush x:Key="Brush.Tab.Selected" Color="#66FFFFFF"/>
     <SolidColorBrush x:Key="Brush.Tab.Hover" Color="#14000000"/>
+
+    <!-- The default Aero TabControl paints a white content panel, which sat as a
+         second colour inside the grey window. Same fix as the dark palette. -->
+    <Style TargetType="TabControl">
+        <Setter Property="Background" Value="{DynamicResource Brush.Window.Background}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Separator}"/>
+    </Style>
 
     <!-- Cards (shape gallery previews) -->
     <SolidColorBrush x:Key="Brush.Card.Background" Color="#FFF0F0F0"/>

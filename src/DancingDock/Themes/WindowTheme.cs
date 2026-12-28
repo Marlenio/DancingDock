@@ -16,8 +16,9 @@ namespace DancingDock.Themes;
 /// Every themed window gets one of the two palette dictionaries
 /// (Themes/UiLight.xaml, Themes/UiDark.xaml) merged into its own resources, so
 /// the same DynamicResource keys resolve to light or dark brushes. The title
-/// bar follows the same choice through DWMWA_USE_IMMERSIVE_DARK_MODE, otherwise
-/// a dark client area would sit under a white caption.
+/// bar follows the same choice through DWMWA_USE_IMMERSIVE_DARK_MODE and, on
+/// Windows 11, through DWMWA_CAPTION_COLOR: without it the system paints its own
+/// caption colour (warm beige in light mode) above the palette-coloured window.
 /// </para>
 /// <para>
 /// The dock window itself is deliberately not themed: it is a layered,
@@ -44,6 +45,9 @@ public static class WindowTheme
 
     private const int DwmwaUseImmersiveDarkMode = 20;      // Windows 10 1903+
     private const int DwmwaUseImmersiveDarkModeLegacy = 19; // Windows 10 1809/1803
+    private const int DwmwaBorderColor = 34;                 // Windows 11 22000+
+    private const int DwmwaCaptionColor = 35;                // Windows 11 22000+
+    private const int DwmwaTextColor = 36;                   // Windows 11 22000+
 
     private static readonly List<Window> s_windows = new();
     private static ResourceDictionary? s_light;
@@ -141,13 +145,42 @@ public static class WindowTheme
         int useDark = Current == Mode.Dark ? 1 : 0;
         if (NativeMethods.DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref useDark, sizeof(int)) != 0)
             NativeMethods.DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkModeLegacy, ref useDark, sizeof(int));
+
+        // One colour from the caption down to the client area. Left alone, Windows
+        // paints its own title bar (a warm beige in light mode, near-black in dark)
+        // above a palette-coloured window, which reads as a two-tone window. On
+        // Windows 11 the caption, its text and the frame are pinned to the palette;
+        // older builds reject the attributes and keep the immersive-dark colour.
+        Color surface = PaletteColor(
+            WindowBackgroundKey,
+            useDark == 1 ? Color.FromRgb(0x2B, 0x31, 0x3A) : Color.FromRgb(0xF0, 0xF0, 0xF0));
+        int caption = ToColorRef(surface);
+        NativeMethods.DwmSetWindowAttribute(hwnd, DwmwaCaptionColor, ref caption, sizeof(int));
+        NativeMethods.DwmSetWindowAttribute(hwnd, DwmwaBorderColor, ref caption, sizeof(int));
+
+        int text = ToColorRef(PaletteColor(TextKey, useDark == 1 ? Colors.White : Colors.Black));
+        NativeMethods.DwmSetWindowAttribute(hwnd, DwmwaTextColor, ref text, sizeof(int));
     }
+
+    /// <summary>A brush colour from the palette that is currently in effect.</summary>
+    private static Color PaletteColor(string key, Color fallback)
+        => CurrentPalette()[key] is SolidColorBrush brush ? brush.Color : fallback;
+
+    /// <summary>WPF colour to a Win32 COLORREF (0x00BBGGRR).</summary>
+    private static int ToColorRef(Color c) => c.R | (c.G << 8) | (c.B << 16);
 
     private static ResourceDictionary LightPalette()
         => s_light ??= LoadPalette("pack://application:,,,/DancingDock;component/Themes/UiLight.xaml");
 
     private static ResourceDictionary DarkPalette()
         => s_dark ??= LoadPalette("pack://application:,,,/DancingDock;component/Themes/UiDark.xaml");
+
+    /// <summary>
+    /// The palette dictionary matching the current mode. Windows get it merged by
+    /// <see cref="ApplyPalette"/>; popups that hang off the (unthemed) dock window —
+    /// the context menus — merge it themselves through <see cref="MenuTheme"/>.
+    /// </summary>
+    public static ResourceDictionary CurrentPalette() => Current == Mode.Dark ? DarkPalette() : LightPalette();
 
     private static ResourceDictionary LoadPalette(string uri)
         => new() { Source = new Uri(uri, UriKind.Absolute) };

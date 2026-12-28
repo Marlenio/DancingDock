@@ -108,6 +108,23 @@ public partial class App : Application
             timer.Start();
         }
 
+        // Debug/verification hook: --debug-traymenu pops the notification-area menu
+        // at startup, so its look can be checked without hunting for the tray icon
+        // (Windows keeps several icons in the overflow flyout).
+        if (e.Args.Contains("--debug-traymenu", StringComparer.OrdinalIgnoreCase))
+        {
+            var timer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(1500)
+            };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                _dockWindow?.DebugShowTrayMenu();
+            };
+            timer.Start();
+        }
+
         string? props = null;
         foreach (var a in e.Args)
             if (a.StartsWith("--debug-props", StringComparison.OrdinalIgnoreCase)) { props = a; break; }
@@ -124,6 +141,39 @@ public partial class App : Application
             {
                 timer.Stop();
                 _dockWindow?.DebugOpenItemProperties(idx);
+            };
+            timer.Start();
+        }
+
+        // Debug/verification hook: --debug-effect=<name> plays one hover/launch
+        // effect on the first icon, or on the first widget with "widget:<name>"
+        // (e.g. --debug-effect=fade). An optional "@<ms>" suffix delays the trigger,
+        // so the frame can be captured after the dock finished its start-up
+        // animation and the desktop behind it has settled.
+        string? effect = null;
+        foreach (var a in e.Args)
+            if (a.StartsWith("--debug-effect", StringComparison.OrdinalIgnoreCase)) { effect = a; break; }
+        if (effect != null)
+        {
+            string spec = "bounce";
+            int eq = effect.IndexOf('=');
+            if (eq >= 0) spec = effect.Substring(eq + 1);
+            int delayMs = 1500;
+            int at = spec.IndexOf('@');
+            if (at >= 0)
+            {
+                int.TryParse(spec.Substring(at + 1), out delayMs);
+                spec = spec.Substring(0, at);
+                if (delayMs < 200) delayMs = 200;
+            }
+            var timer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(delayMs)
+            };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                _dockWindow?.DebugPlayEffect(spec);
             };
             timer.Start();
         }

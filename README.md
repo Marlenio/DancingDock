@@ -7,7 +7,7 @@ A native Windows dockbar (dock / launcher bar) with glass 3D theming and Gaussia
 icon magnification, inspired by the classic desktop dock concept. Written in C#
 with WPF and raw Win32/Shell/DWM interop — no Electron, no web technologies.
 
-**Version:** 0.3.2.1 · **License:** Apache 2.0 · **Platform:** Windows 10/11 (x64, arm64)
+**Version:** 0.3.3.0 · **License:** Apache 2.0 · **Platform:** Windows 10/11 (x64, arm64)
 
 ## Features
 
@@ -142,6 +142,29 @@ localization and the theme library.
 ```powershell
 dotnet test
 ```
+
+## Release & packaging
+
+Every release ships two win-x64 builds, produced by one script:
+
+```powershell
+pwsh -File scripts/release.ps1
+```
+
+It runs the tests, publishes both flavours under `dist\`, drops the `.pdb` files
+and writes the two archives (the version comes from the project file, so the names
+follow automatically):
+
+| Archive | Contents | Requires |
+| --- | --- | --- |
+| `DancingDock<version>_Windows_x64.zip` | `dist\self-contained\` — the app plus the whole .NET / WPF runtime (~140 MB) | nothing |
+| `DancingDock<version>_Windows_x64_no_runtime.zip` | `dist\framework-dependent\` — the app only (~0.8 MB) | .NET Desktop Runtime 10.0 (x64) already installed |
+
+Before running it, bump the version in the three places that carry it:
+`src/DancingDock/DancingDock.csproj` (`Version`, `FileVersion`, `AssemblyVersion`),
+the version line at the top of this README, and a new section in `CHANGELOG.md`.
+`dist/` is git-ignored; the archives hold the app folder itself, so extracting one
+anywhere gives a runnable `DancingDock.exe`.
 
 ## AI-Assisted Development
 

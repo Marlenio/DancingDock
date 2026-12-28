@@ -13,7 +13,7 @@ namespace DancingDock.Views;
 /// dynamically generated mirror reflection, running indicator and label.
 /// All geometry is produced at runtime; no static reflection assets.
 /// </summary>
-public class IconVisual : Grid
+public class IconVisual : Grid, IDockAnimatable
 {
     private readonly Border _pedestal;
     private readonly Border _glowBorder;

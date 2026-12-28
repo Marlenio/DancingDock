@@ -101,6 +101,10 @@ public partial class SettingsWindow : Window
         ChkEdgeAnchor.Content = loc.Get("Set_MagEdgeAnchor");
         ChkLaunchGlow.Content = loc.Get("Set_MagLaunchGlow");
         LblLaunchGlowMs.Text = loc.Get("Set_MagLaunchGlowMs");
+        LblEffectsSection.Text = loc.Get("Set_EffectsSection");
+        TxtEffectsHint.Text = loc.Get("Set_EffectsHint");
+        LblHoverEffect.Text = loc.Get("Set_HoverEffect");
+        LblLaunchEffect.Text = loc.Get("Set_LaunchEffect");
         ChkDiagnosticMode.Content = loc.Get("Set_MagDiagnostic");
         BtnResetMag.Content = loc.Get("Set_MagResetDefaults");
 
@@ -260,6 +264,15 @@ public partial class SettingsWindow : Window
         ChkLaunchGlow.IsChecked = s.LaunchGlowEnabled;
         SldLaunchGlowMs.Value = Clamp(s.LaunchGlowMs, SldLaunchGlowMs);
         ChkDiagnosticMode.IsChecked = s.DiagnosticMode;
+
+        // Hover / launch effects: one dock-wide pair, applied to icons and widgets.
+        foreach (var combo in new[] { CmbHoverEffect, CmbLaunchEffect })
+        {
+            foreach (HoverEffect effect in Enum.GetValues<HoverEffect>())
+                combo.Items.Add(new ComboBoxItem { Content = loc.Get("Effect_" + effect), Tag = effect });
+        }
+        SelectByTag(CmbHoverEffect, s.DefaultHoverEffect);
+        SelectByTag(CmbLaunchEffect, s.DefaultLaunchEffect);
 
         UpdateSliderLabels();
 
@@ -446,6 +459,8 @@ public partial class SettingsWindow : Window
         }
         CmbCurve.SelectionChanged += (_, _) => { if (!_loading) { ApplyEngineSettings(); _vm.RaiseMagnificationPreview(); } };
         CmbDisplacement.SelectionChanged += (_, _) => { if (!_loading) { ApplyEngineSettings(); _vm.RaiseMagnificationPreview(); } };
+        CmbHoverEffect.SelectionChanged += (_, _) => { if (!_loading) ApplyEffectSettings(); };
+        CmbLaunchEffect.SelectionChanged += (_, _) => { if (!_loading) ApplyEffectSettings(); };
         foreach (var chk in new[] { ChkScaleBases, ChkScaleReflections, ChkDynamicRelayout, ChkEdgeAnchor, ChkLaunchGlow, ChkDiagnosticMode })
             chk.Checked += (_, _) => { if (!_loading) { ApplyEngineSettings(); _vm.RaiseMagnificationPreview(); } };
         foreach (var chk in new[] { ChkScaleBases, ChkScaleReflections, ChkDynamicRelayout, ChkEdgeAnchor, ChkLaunchGlow, ChkDiagnosticMode })
@@ -548,6 +563,21 @@ public partial class SettingsWindow : Window
         s.LaunchGlowEnabled = ChkLaunchGlow.IsChecked == true;
         s.LaunchGlowMs = (int)SldLaunchGlowMs.Value;
         s.DiagnosticMode = ChkDiagnosticMode.IsChecked == true;
+    }
+
+    /// <summary>
+    /// Copies the hover/launch effect pickers into the live settings object. The
+    /// render loop reads them for every icon and widget, so the next hover or click
+    /// already uses the new choice — no Apply needed.
+    /// </summary>
+    private void ApplyEffectSettings()
+    {
+        var s = _vm.Settings;
+        if (CmbHoverEffect.SelectedItem is ComboBoxItem hb && hb.Tag is HoverEffect hover)
+            s.DefaultHoverEffect = hover;
+        if (CmbLaunchEffect.SelectedItem is ComboBoxItem lb && lb.Tag is HoverEffect launch)
+            s.DefaultLaunchEffect = launch;
+        _vm.SaveDebounced();
     }
 
     /// <summary>Copies the adaptive-background controls into the live settings object.</summary>
@@ -789,6 +819,7 @@ public partial class SettingsWindow : Window
         s.AnimationDurationMs = SldDuration.Value;
         s.LiftAmount = SldLift.Value;
         ApplyEngineSettings();
+        ApplyEffectSettings();
 
         // Only write edge/alignment when the user actually changed them here, so a
         // value set elsewhere (dock right-click menu) is not reverted by a stale combo.

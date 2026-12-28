@@ -9,7 +9,8 @@ namespace DancingDock.Views;
 
 /// <summary>
 /// Edit dialog for a single dock item: name, target, arguments, working
-/// directory, custom icon, description, click behavior, effects and size.
+/// directory, custom icon, description, click behavior and size. The hover and
+/// launch effects are not per item any more — they are dock-wide settings.
 /// </summary>
 public partial class ItemPropertiesWindow : Window
 {
@@ -35,8 +36,6 @@ public partial class ItemPropertiesWindow : Window
         LblDescription.Text = loc.Get("Props_Description");
         LblCustomTooltip.Text = loc.Get("Props_CustomTooltip");
         LblClickBehavior.Text = loc.Get("Props_ClickBehavior");
-        LblHoverEffect.Text = loc.Get("Props_HoverEffect");
-        LblLaunchEffect.Text = loc.Get("Props_LaunchEffect");
         LblCustomSize.Text = loc.Get("Props_CustomSize");
         BtnBrowseTarget.Content = loc.Get("Props_Browse");
         BtnBrowseIcon.Content = loc.Get("Props_Browse");
@@ -50,16 +49,8 @@ public partial class ItemPropertiesWindow : Window
         CmbClickBehavior.Items.Add(new ComboBoxItem { Content = loc.Get("Click_IfNotRunning"), Tag = ClickBehavior.LaunchIfNotRunning });
         SelectByTag(CmbClickBehavior, _item.ClickBehavior);
 
-        // Effect options
-        foreach (var combo in new[] { CmbHoverEffect, CmbLaunchEffect })
-        {
-            foreach (HoverEffect effect in Enum.GetValues<HoverEffect>())
-            {
-                combo.Items.Add(new ComboBoxItem { Content = loc.Get("Effect_" + effect), Tag = effect });
-            }
-        }
-        SelectByTag(CmbHoverEffect, _item.HoverEffect);
-        SelectByTag(CmbLaunchEffect, _item.LaunchEffect);
+        // No effect pickers: hover and launch effects are dock-wide options now
+        // (Settings ▸ Animations) so the whole bar, widgets included, animates alike.
 
         // Values
         TxtName.Text = _item.Name;
@@ -124,10 +115,6 @@ public partial class ItemPropertiesWindow : Window
 
         if (CmbClickBehavior.SelectedItem is ComboBoxItem cb && cb.Tag is ClickBehavior click)
             _item.ClickBehavior = click;
-        if (CmbHoverEffect.SelectedItem is ComboBoxItem hb && hb.Tag is HoverEffect hover)
-            _item.HoverEffect = hover;
-        if (CmbLaunchEffect.SelectedItem is ComboBoxItem lb && lb.Tag is HoverEffect launch)
-            _item.LaunchEffect = launch;
 
         // InvariantCulture (the box is filled with it too, so a comma-decimal
         // locale would otherwise silently drop a valid size) and a sane range:

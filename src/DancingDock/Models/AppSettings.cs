@@ -91,7 +91,10 @@ public class AppSettings
     /// <summary>Reflection width relative to the element (1.0 = same width).</summary>
     public double? ReflectionWidthScale { get; set; }
 
-    // Hover / launch effects
+    // Hover / launch effects: the dock-wide pair shown in Settings ▸ Animations.
+    // The render loop reads them for every icon and widget, so the whole bar
+    // animates the same way. The "Default" prefix stays because configs written
+    // before the per-item pickers were removed already store these names.
     public HoverEffect DefaultHoverEffect { get; set; } = HoverEffect.Zoom;
     public HoverEffect DefaultLaunchEffect { get; set; } = HoverEffect.Bounce;
     public HoverEffect AddEffect { get; set; } = HoverEffect.Bounce;

@@ -5,9 +5,11 @@ using System.Net.NetworkInformation;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Media.Effects;
 using DancingDock.Interop;
 using DancingDock.Localization;
 using DancingDock.Models;
+using DancingDock.Rendering;
 using DancingDock.Services;
 using DancingDock.Views;
 
@@ -18,7 +20,7 @@ namespace DancingDock.Widgets;
 /// that redraw themselves on a configurable update interval. The architecture is
 /// modular so new widgets (GPU, weather, ...) can be added without touching the dock.
 /// </summary>
-public abstract class WidgetVisual : FrameworkElement
+public abstract class WidgetVisual : FrameworkElement, IDockAnimatable
 {
     protected double WidgetSize;
     private System.Windows.Threading.DispatcherTimer? _timer;
@@ -29,8 +31,31 @@ public abstract class WidgetVisual : FrameworkElement
     // Magnification: the dock engine drives CurrentScale and the window sets the
     // scale origin per edge (ScaleOriginForEdge), so a widget grows/shrinks on
     // mouse-over exactly like an app icon instead of staying at rest size.
+    // The lift/swing transforms are the same ones the hover and launch effects
+    // animate on icons (IDockAnimatable), in the same order as IconVisual.
     private readonly ScaleTransform _scaleTransform = new ScaleTransform(1, 1);
+    private readonly TranslateTransform _liftTransform = new TranslateTransform(0, 0);
+    private readonly RotateTransform _swingTransform = new RotateTransform(0);
     public double CurrentScale { get; set; } = 1.0;
+
+    /// <summary>Lift in pixels along <see cref="LiftDirection"/> (effect animation).</summary>
+    public double CurrentLift { get; set; }
+
+    /// <summary>Glow strength 0..1; widgets have no glow border, so it becomes a soft halo.</summary>
+    public double CurrentGlow { get; set; }
+
+    /// <summary>Swing angle in degrees (effect animation).</summary>
+    public double CurrentSwing { get; set; }
+
+    /// <summary>Opacity multiplier for fade effects, on top of the per-widget opacity.</summary>
+    public double CurrentOpacity { get; set; } = 1.0;
+
+    /// <summary>Unit direction of the lift; the dock sets it per edge.</summary>
+    public Point LiftDirection { get; set; } = new(0, -1);
+
+    // Opacity the user set for this widget (spec §12.2); the fade effect multiplies it.
+    private double _baseOpacity = 1.0;
+    private DropShadowEffect? _glowEffect;
 
     protected WidgetVisual(DockItem item, double size)
     {
@@ -38,7 +63,7 @@ public abstract class WidgetVisual : FrameworkElement
         WidgetSize = size;
         Width = size;
         Height = size;
-        RenderTransform = new TransformGroup { Children = { _scaleTransform } };
+        RenderTransform = new TransformGroup { Children = { _scaleTransform, _liftTransform, _swingTransform } };
         // High-quality (Fant) image scaling so a large icon downscaled to the small
         // resting size stays smooth instead of showing jagged/broken edges.
         RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.Fant);
@@ -56,7 +81,8 @@ public abstract class WidgetVisual : FrameworkElement
     /// </summary>
     public void RefreshAppearance()
     {
-        Opacity = Math.Clamp(Item?.WidgetOpacity ?? 1.0, 0.1, 1.0);
+        _baseOpacity = Math.Clamp(Item?.WidgetOpacity ?? 1.0, 0.1, 1.0);
+        Opacity = _baseOpacity * Math.Clamp(CurrentOpacity, 0, 1);
         InvalidateVisual();
     }
 
@@ -82,11 +108,42 @@ public abstract class WidgetVisual : FrameworkElement
     /// <summary>Sets the point (relative 0-1) the widget scales around.</summary>
     public void SetScaleOrigin(Point origin) => RenderTransformOrigin = origin;
 
-    /// <summary>Applies the current magnification scale to the render transform.</summary>
-    public void ApplyScale()
+    /// <summary>Applies the current magnification scale (kept for callers that only
+    /// care about the engine scale; it is the same push the effects use).</summary>
+    public void ApplyScale() => ApplyAnimationState();
+
+    /// <summary>
+    /// Pushes the animated state (engine scale plus the hover/launch effect values)
+    /// onto the transforms. Same composition order as the icons: scale, lift, swing.
+    /// </summary>
+    public void ApplyAnimationState()
     {
         _scaleTransform.ScaleX = CurrentScale;
         _scaleTransform.ScaleY = CurrentScale;
+        _liftTransform.X = CurrentLift * LiftDirection.X;
+        _liftTransform.Y = CurrentLift * LiftDirection.Y;
+        _swingTransform.Angle = CurrentSwing;
+        Opacity = _baseOpacity * Math.Clamp(CurrentOpacity, 0, 1);
+
+        // Icons own a glow border; a widget has none, so the same effect strength
+        // reads as a soft accent halo around the drawing.
+        if (CurrentGlow > 0.001)
+        {
+            _glowEffect ??= new DropShadowEffect
+            {
+                Color = Color.FromRgb(0x6F, 0xB8, 0xFF),
+                BlurRadius = 24,
+                ShadowDepth = 0,
+                Opacity = 0
+            };
+            _glowEffect.Opacity = Math.Clamp(CurrentGlow, 0, 1) * 0.85;
+            _glowEffect.BlurRadius = 12 + 20 * Math.Clamp(CurrentGlow, 0, 1);
+            Effect = _glowEffect;
+        }
+        else if (Effect != null)
+        {
+            Effect = null;
+        }
     }
 
     /// <summary>

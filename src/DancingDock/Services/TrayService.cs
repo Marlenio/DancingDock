@@ -1,18 +1,26 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using DancingDock.Interop;
+using DancingDock.Themes;
 
 namespace DancingDock.Services;
 
 /// <summary>
-/// Notification-area (system tray) icon with context menu, implemented with
-/// the raw Shell_NotifyIcon API and a native popup menu (no external
-/// dependencies). The hidden message window is a WPF HwndSource, which keeps
-/// the app free of WinForms dependencies.
+/// Notification-area (system tray) icon with context menu, implemented with the
+/// raw Shell_NotifyIcon API (no external dependencies). The hidden message window
+/// is a WPF HwndSource, which keeps the app free of WinForms dependencies.
+/// <para>
+/// The menu is a WPF <see cref="ContextMenu"/> rather than a native TrackPopupMenu:
+/// the system menu paints a grey gutter and a grey hover block over a white panel,
+/// which does not match the rest of the application. The menu is built here (the
+/// commands and their texts belong to the tray) but opened by the dock window,
+/// which is the only part of the app with a visual tree to anchor a popup to.
+/// </para>
 /// </summary>
 public class TrayService : IDisposable
 {
@@ -30,6 +38,11 @@ public class TrayService : IDisposable
     public event Action? AboutRequested;
     /// <summary>Raised when the user toggles tooltips from the tray menu.</summary>
     public event Action? TooltipToggleRequested;
+    /// <summary>
+    /// Raised when the user right-clicks the tray icon: the owner (DockWindow)
+    /// opens <see cref="BuildContextMenu"/> at the cursor.
+    /// </summary>
+    public event Action? ContextMenuRequested;
 
     /// <summary>
     /// Current tooltip state, used to draw the check mark on the tray menu
@@ -167,9 +180,46 @@ public class TrayService : IDisposable
         return bmp.GetHicon();
     }
 
-    public void ShowContextMenu()
+    /// <summary>
+    /// Asks the owner to show the tray menu at the cursor. The menu itself is built
+    /// by <see cref="BuildContextMenu"/>; it needs the dock window as its anchor.
+    /// </summary>
+    public void ShowContextMenu() => ContextMenuRequested?.Invoke();
+
+    /// <summary>
+    /// Builds the notification-area menu. The commands live with the tray, so the
+    /// menu is assembled here; the caller only positions and opens it.
+    /// </summary>
+    public ContextMenu BuildContextMenu()
     {
-        _window?.ShowMenu();
+        var loc = L.Current;
+        var menu = new ContextMenu();
+
+        void Add(string key, Action action, bool isChecked = false)
+        {
+            var mi = new MenuItem { Header = loc.Get(key) };
+            if (isChecked || key == "Tray_Tooltips")
+            {
+                mi.IsCheckable = true;
+                mi.IsChecked = key == "Tray_Tooltips" && TooltipsEnabledProvider?.Invoke() == true;
+            }
+            mi.Click += (_, _) => action();
+            menu.Items.Add(mi);
+        }
+
+        Add("Tray_ShowHide", () => ShowHideRequested?.Invoke());
+        Add("Settings", () => SettingsRequested?.Invoke());
+        Add("Tray_Lock", () => LockToggleRequested?.Invoke());
+        Add("Tray_Tooltips", () => TooltipToggleRequested?.Invoke());
+        Add("Tray_Restart", () => RestartRequested?.Invoke());
+        menu.Items.Add(new Separator());
+        Add("Menu_About", () => AboutRequested?.Invoke());
+        Add("Tray_Exit", () => ExitRequested?.Invoke());
+
+        // One flat surface in the window palette instead of the system menu's
+        // grey gutter over a white panel.
+        MenuTheme.Apply(menu);
+        return menu;
     }
 
     public void Remove()
@@ -199,15 +249,6 @@ public class TrayService : IDisposable
     /// </summary>
     private sealed class TrayWindow : IDisposable
     {
-        // Menu command identifiers.
-        private const int IdShowHide = 1;
-        private const int IdSettings = 2;
-        private const int IdLock = 3;
-        private const int IdRestart = 4;
-        private const int IdExit = 5;
-        private const int IdTooltips = 6;
-        private const int IdAbout = 7;
-
         private readonly TrayService _owner;
         private readonly HwndSource _source;
         // Shell broadcast sent by explorer.exe when it starts: the taskbar has
@@ -246,7 +287,8 @@ public class TrayService : IDisposable
                 switch (mouseMsg)
                 {
                     case NativeMethods.WM_RBUTTONUP:
-                        ShowMenu();
+                        // The menu is a WPF popup, so it is opened by the dock window.
+                        _owner.ShowContextMenu();
                         handled = true;
                         break;
                     case NativeMethods.WM_LBUTTONDBLCLK:
@@ -256,59 +298,6 @@ public class TrayService : IDisposable
                 }
             }
             return IntPtr.Zero;
-        }
-
-        public void ShowMenu()
-        {
-            IntPtr menu = IntPtr.Zero;
-            try
-            {
-                menu = NativeMethods.CreatePopupMenu();
-                if (menu == IntPtr.Zero) return;
-
-                NativeMethods.AppendMenuW(menu, NativeMethods.MF_STRING, (UIntPtr)IdShowHide, L.Current.Get("Tray_ShowHide"));
-                NativeMethods.AppendMenuW(menu, NativeMethods.MF_STRING, (UIntPtr)IdSettings, L.Current.Get("Settings"));
-                NativeMethods.AppendMenuW(menu, NativeMethods.MF_STRING, (UIntPtr)IdLock, L.Current.Get("Tray_Lock"));
-                // Tooltips toggle; the check mark reflects the current state.
-                uint tooltipFlags = NativeMethods.MF_STRING |
-                    (_owner.TooltipsEnabledProvider?.Invoke() == true ? NativeMethods.MF_CHECKED : 0);
-                NativeMethods.AppendMenuW(menu, tooltipFlags, (UIntPtr)IdTooltips, L.Current.Get("Tray_Tooltips"));
-                NativeMethods.AppendMenuW(menu, NativeMethods.MF_STRING, (UIntPtr)IdRestart, L.Current.Get("Tray_Restart"));
-                // About sits below a separator, just above Exit, as in every shell menu.
-                NativeMethods.AppendMenuW(menu, NativeMethods.MF_SEPARATOR, UIntPtr.Zero, string.Empty);
-                NativeMethods.AppendMenuW(menu, NativeMethods.MF_STRING, (UIntPtr)IdAbout, L.Current.Get("Menu_About"));
-                NativeMethods.AppendMenuW(menu, NativeMethods.MF_STRING, (UIntPtr)IdExit, L.Current.Get("Tray_Exit"));
-
-                if (!NativeMethods.GetCursorPos(out NativeMethods.POINT pt))
-                    pt = default;
-
-                // TrackPopupMenu requires the owner window to be foreground for
-                // correct dismissal behaviour.
-                NativeMethods.SetForegroundWindow(_source.Handle);
-
-                int cmd = NativeMethods.TrackPopupMenu(
-                    menu, NativeMethods.TPM_RIGHTBUTTON | NativeMethods.TPM_RETURNCMD,
-                    pt.x, pt.y, 0, _source.Handle, IntPtr.Zero);
-
-                switch (cmd)
-                {
-                    case IdShowHide: _owner.ShowHideRequested?.Invoke(); break;
-                    case IdSettings: _owner.SettingsRequested?.Invoke(); break;
-                    case IdLock: _owner.LockToggleRequested?.Invoke(); break;
-                    case IdTooltips: _owner.TooltipToggleRequested?.Invoke(); break;
-                    case IdRestart: _owner.RestartRequested?.Invoke(); break;
-                    case IdAbout: _owner.AboutRequested?.Invoke(); break;
-                    case IdExit: _owner.ExitRequested?.Invoke(); break;
-                }
-            }
-            catch (Exception ex)
-            {
-                Logger.Error("Tray menu failed", ex);
-            }
-            finally
-            {
-                if (menu != IntPtr.Zero) NativeMethods.DestroyMenu(menu);
-            }
         }
 
         public void Dispose()

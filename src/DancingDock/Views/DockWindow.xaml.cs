@@ -13,6 +13,7 @@ using DancingDock.Interop;
 using DancingDock.Models;
 using DancingDock.Rendering;
 using DancingDock.Services;
+using DancingDock.Themes;
 using DancingDock.ViewModels;
 using DancingDock.Widgets;
 
@@ -234,6 +235,11 @@ public partial class DockWindow : Window
         var foreground = WindowService.BeginMenuInput(hwnd);
         Activate();
 
+        // The dock window carries no window palette (the dock themes paint it), so
+        // the menu brings its own: one flat surface instead of the system menu's
+        // grey gutter over a white panel.
+        MenuTheme.Apply(menu);
+
         menu.PlacementTarget = this;
         menu.Placement = PlacementMode.Relative;
         menu.HorizontalOffset = x;
@@ -269,6 +275,8 @@ public partial class DockWindow : Window
         _vm.ShowHideRequested += ToggleShowHide;
         _vm.ShowSettingsRequested += OpenSettings;
         _vm.AboutRequested += ShowAbout;
+        // The tray icon has no visual tree of its own, so its menu is anchored here.
+        _vm.TrayService.ContextMenuRequested += ShowTrayMenu;
 
         try { _vm.TrayService.Install(); }
         catch (Exception ex) { Logger.Error("Tray icon install failed", ex); }
@@ -472,6 +480,10 @@ public partial class DockWindow : Window
                 LoadIconAsync(item, visual, size);
             }
 
+            // Hover effect (Settings ▸ Animazioni): fires once as the pointer enters,
+            // on icons and widgets alike.
+            slot.Element.MouseEnter += (_, _) => TriggerHoverEffect(slot);
+
             _slots.Add(slot);
             Canvas.SetZIndex(slot.Element, 0);
             IconsCanvas.Children.Add(slot.Element);
@@ -520,6 +532,9 @@ public partial class DockWindow : Window
                 // Widgets magnify like icons: scale around the same edge-anchored
                 // origin so they grow away from the screen edge on mouse-over.
                 slot.Widget.SetScaleOrigin(origin);
+                // Same lift direction as the icons, so a bounce or lift effect moves
+                // the widget away from the edge instead of into it.
+                slot.Widget.LiftDirection = lift;
                 slot.Widget.ReflectionIntensity = Math.Clamp(settings.ShapeParams.ReflectionIntensity, 0, 1);
             }
         }
@@ -1154,7 +1169,7 @@ public partial class DockWindow : Window
                 // origin was set per edge in ApplyEdgeAnchoringToVisuals, so the
                 // widget grows away from the screen edge exactly like an app icon.
                 slot.Widget.CurrentScale = scale;
-                slot.Widget.ApplyScale();
+                slot.Widget.ApplyAnimationState();
             }
         }
     }
@@ -1257,9 +1272,27 @@ public partial class DockWindow : Window
 
     private void TriggerEffect(DockSlot slot, HoverEffect kind, double durationMs = 600)
     {
-        if (kind == HoverEffect.None || slot.Icon == null) return;
+        if (kind == HoverEffect.None || AnimatableOf(slot) == null) return;
         _effects.Add(new EffectAnim { Slot = slot, Kind = kind, Start = DateTime.UtcNow, DurationMs = durationMs });
         EnsureRenderLoop();
+    }
+
+    /// <summary>
+    /// The animated face of a slot: its icon or its widget. Both implement
+    /// IDockAnimatable, so the hover and launch effects picked in
+    /// Settings ▸ Animazioni drive either kind of element.
+    /// </summary>
+    private static IDockAnimatable? AnimatableOf(DockSlot slot)
+        => slot.Icon is IDockAnimatable icon ? icon : slot.Widget;
+
+    /// <summary>
+    /// Fires the global hover effect as the pointer enters an icon or a widget
+    /// (Settings ▸ Animazioni). It used to be a per-item choice that nothing read.
+    /// </summary>
+    private void TriggerHoverEffect(DockSlot slot)
+    {
+        if (slot.IsSeparator) return;
+        TriggerEffect(slot, _vm.Settings.DefaultHoverEffect);
     }
 
     private void EvaluateEffects(DateTime now)
@@ -1267,17 +1300,17 @@ public partial class DockWindow : Window
         for (int i = _effects.Count - 1; i >= 0; i--)
         {
             var eff = _effects[i];
-            if (eff.Slot.Icon == null) { _effects.RemoveAt(i); continue; }
+            var target = AnimatableOf(eff.Slot);
+            if (target == null) { _effects.RemoveAt(i); continue; }
 
             double t = (now - eff.Start).TotalMilliseconds / eff.DurationMs;
             if (t >= 1)
             {
-                ResetIconAnimatedState(eff.Slot);
+                ResetAnimatedState(eff.Slot);
                 _effects.RemoveAt(i);
                 continue;
             }
 
-            var icon = eff.Slot.Icon;
             double wave = Math.Sin(t * Math.PI); // 0 → 1 → 0
 
             switch (eff.Kind)
@@ -1286,43 +1319,48 @@ public partial class DockWindow : Window
                 // per-frame reset is skipped once the engine settles, so any
                 // += / *= accumulation would compound every frame and run away.
                 case HoverEffect.Bounce:
-                    icon.CurrentLift = Math.Abs(Math.Sin(t * Math.PI * 3)) * 14 * (1 - t);
+                    target.CurrentLift = Math.Abs(Math.Sin(t * Math.PI * 3)) * 14 * (1 - t);
                     break;
                 case HoverEffect.Glow:
-                    icon.CurrentGlow = Math.Max(icon.CurrentGlow, wave);
+                    target.CurrentGlow = Math.Max(target.CurrentGlow, wave);
                     break;
                 case HoverEffect.Swing:
-                    icon.CurrentSwing = Math.Sin(t * Math.PI * 4) * 10 * (1 - t);
+                    target.CurrentSwing = Math.Sin(t * Math.PI * 4) * 10 * (1 - t);
                     break;
                 case HoverEffect.Fade:
-                    icon.CurrentOpacity = 1 - wave * 0.5;
+                    target.CurrentOpacity = 1 - wave * 0.5;
                     break;
                 case HoverEffect.Lift:
-                    icon.CurrentLift = 10 * wave;
+                    target.CurrentLift = 10 * wave;
                     break;
                 case HoverEffect.Zoom:
-                    icon.CurrentScale = eff.Slot.EngineScale * (1 + 0.12 * wave);
+                    target.CurrentScale = eff.Slot.EngineScale * (1 + 0.12 * wave);
                     break;
                 case HoverEffect.LaunchGlow:
                     // Fast attack, smooth decay halo burst.
                     double env = t < 0.25 ? t / 0.25 : Math.Pow(1.0 - (t - 0.25) / 0.75, 1.6);
-                    icon.CurrentLaunchGlow = Math.Max(icon.CurrentLaunchGlow, env);
+                    if (target is IconVisual iconVisual)
+                        iconVisual.CurrentLaunchGlow = Math.Max(iconVisual.CurrentLaunchGlow, env);
+                    else
+                        // A widget has no halo layer; the strength drives its glow.
+                        target.CurrentGlow = Math.Max(target.CurrentGlow, env);
                     break;
             }
-            icon.ApplyAnimationState();
+            target.ApplyAnimationState();
         }
     }
 
-    private void ResetIconAnimatedState(DockSlot slot)
+    private void ResetAnimatedState(DockSlot slot)
     {
-        if (slot.Icon == null) return;
-        slot.Icon.CurrentScale = slot.EngineScale;
-        slot.Icon.CurrentLift = 0;
-        slot.Icon.CurrentGlow = 0;
-        slot.Icon.CurrentSwing = 0;
-        slot.Icon.CurrentOpacity = 1;
-        slot.Icon.CurrentLaunchGlow = 0;
-        slot.Icon.ApplyAnimationState();
+        var target = AnimatableOf(slot);
+        if (target == null) return;
+        target.CurrentScale = slot.EngineScale;
+        target.CurrentLift = 0;
+        target.CurrentGlow = 0;
+        target.CurrentSwing = 0;
+        target.CurrentOpacity = 1;
+        if (target is IconVisual iconVisual) iconVisual.CurrentLaunchGlow = 0;
+        target.ApplyAnimationState();
     }
 
     // ------------------------------------------------------------------
@@ -1340,7 +1378,9 @@ public partial class DockWindow : Window
         var slot = _slots.FirstOrDefault(s => s.Icon == visual);
         if (slot != null)
         {
-            TriggerEffect(slot, visual.Item.LaunchEffect);
+            // The launch effect is a dock-wide choice now (Settings ▸ Animazioni),
+            // so icons and widgets behave the same and the bar stays consistent.
+            TriggerEffect(slot, _vm.Settings.DefaultLaunchEffect);
             // Optional colored halo burst, independent of the magnification wave.
             if (_vm.Settings.LaunchGlowEnabled)
                 TriggerEffect(slot, HoverEffect.LaunchGlow, _vm.Settings.LaunchGlowMs);
@@ -1352,6 +1392,10 @@ public partial class DockWindow : Window
         // Suppress the click when it is the tail of a drag-and-drop reorder (spec §13).
         // The drag MouseUp handler runs after this one and resets the flag.
         if (_dragging) return;
+
+        // Widgets take the same launch effect as icons (Settings ▸ Animazioni).
+        var effectSlot = _slots.FirstOrDefault(s => s.Widget == widget);
+        if (effectSlot != null) TriggerEffect(effectSlot, _vm.Settings.DefaultLaunchEffect);
 
         // Spec §12.4: when the widget is associated with an application, a click
         // launches it (respecting arguments, working directory and the run-as-admin
@@ -2134,11 +2178,43 @@ public partial class DockWindow : Window
     }
 
     /// <summary>
+    /// Opens the notification-area menu at the cursor. A Shell notification icon has
+    /// no visual tree to host a popup, so the menu is anchored to this window and
+    /// the cursor position is converted from screen pixels to window-relative DIPs.
+    /// </summary>
+    private void ShowTrayMenu()
+    {
+        if (!NativeMethods.GetCursorPos(out var pt)) return;
+
+        Point anchor;
+        try
+        {
+            anchor = PointFromScreen(new Point(pt.x, pt.y));
+        }
+        catch (Exception ex)
+        {
+            // Window not rendered (hidden dock): fall back to its own placement.
+            Logger.Warn($"Tray menu anchor fallback: {ex.Message}");
+            var dpi = VisualTreeHelper.GetDpi(this);
+            anchor = new Point(pt.x / dpi.DpiScaleX - Left, pt.y / dpi.DpiScaleY - Top);
+        }
+
+        OpenContextMenu(_vm.TrayService.BuildContextMenu(), anchor.X, anchor.Y);
+    }
+
+    /// <summary>
     /// Debug/verification hook (launched with --debug-settings): opens the
     /// Settings window at startup so the window palette (light/dark) and the
     /// dialogs can be checked without clicking through the tray menu.
     /// </summary>
     public void DebugOpenSettings() => OpenSettings();
+
+    /// <summary>
+    /// Debug/verification hook (launched with --debug-traymenu): shows the
+    /// notification-area menu at the cursor, so its colours can be checked without
+    /// right-clicking the tray icon (Windows often hides it in the overflow flyout).
+    /// </summary>
+    public void DebugShowTrayMenu() => ShowTrayMenu();
 
     /// <summary>
     /// Debug/verification hook (launched with --debug-props[=N]): opens the
@@ -2150,6 +2226,34 @@ public partial class DockWindow : Window
         if (index < 0 || index >= _slots.Count) return;
         var item = _slots[index].Item;
         if (item != null) OpenProperties(item);
+    }
+
+    /// <summary>
+    /// Debug/verification hook (launched with --debug-effect=&lt;name&gt;, or
+    /// "widget:&lt;name&gt;"): plays one hover/launch effect on the first icon or the
+    /// first widget, so the animation can be captured without hovering a dock that
+    /// other windows sit on top of.
+    /// </summary>
+    public void DebugPlayEffect(string spec)
+    {
+        bool onWidget = spec.StartsWith("widget:", StringComparison.OrdinalIgnoreCase);
+        string name = onWidget ? spec["widget:".Length..] : spec;
+        var slot = onWidget
+            ? _slots.FirstOrDefault(s => s.Widget != null)
+            : _slots.FirstOrDefault(s => s.Icon != null);
+        if (slot == null || !Enum.TryParse<HoverEffect>(name, true, out var effect))
+        {
+            Logger.Warn($"debug-effect: specifica '{spec}' non utilizzabile.");
+            return;
+        }
+        TriggerEffect(slot, effect, 1400);
+        var face = AnimatableOf(slot);
+        var screenOrigin = slot.Element.PointToScreen(new Point(0, 0));
+        Logger.Info(
+            $"debug-effect: {effect} su {(onWidget ? "widget" : "icona")} (durata 1400 ms), " +
+            $"slot {_slots.IndexOf(slot)}, tipo {face?.GetType().Name}, " +
+            $"elemento {slot.Element.ActualWidth:0}x{slot.Element.ActualHeight:0} a schermo " +
+            $"({screenOrigin.X:0},{screenOrigin.Y:0}).");
     }
 
     private void ShowAbout()

@@ -196,6 +196,9 @@ public class DockItem : INotifyPropertyChanged
 
     public bool RunAsAdmin { get; set; }
 
+    // Legacy per-item effects. The properties dialog no longer offers them — the
+    // dock-wide pair in AppSettings drives icons and widgets — but the properties
+    // stay so an older config.json still round-trips instead of erroring out.
     public HoverEffect HoverEffect { get; set; } = HoverEffect.Zoom;
 
     public HoverEffect LaunchEffect { get; set; } = HoverEffect.Bounce;
