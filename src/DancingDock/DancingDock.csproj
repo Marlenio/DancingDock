@@ -9,9 +9,14 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>DancingDock</RootNamespace>
     <AssemblyName>DancingDock</AssemblyName>
-    <Version>0.3.3.0</Version>
-    <FileVersion>0.3.3.0</FileVersion>
-    <AssemblyVersion>0.3.3.0</AssemblyVersion>
+    <!-- Pinned so the file's ProductVersion is exactly the release number. The SDK
+         otherwise appends "+<git commit>" to it (SourceLink revision), which is why
+         IncludeSourceRevisionInInformationalVersion is turned off as well. -->
+    <Version>0.4.0.0</Version>
+    <FileVersion>0.4.0.0</FileVersion>
+    <AssemblyVersion>0.4.0.0</AssemblyVersion>
+    <InformationalVersion>0.4.0.0</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>DancingDock</Product>
     <Description>Elegant, customizable dockbar for Windows 10/11</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>

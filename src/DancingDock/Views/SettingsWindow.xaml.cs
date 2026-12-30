@@ -105,6 +105,8 @@ public partial class SettingsWindow : Window
         TxtEffectsHint.Text = loc.Get("Set_EffectsHint");
         LblHoverEffect.Text = loc.Get("Set_HoverEffect");
         LblLaunchEffect.Text = loc.Get("Set_LaunchEffect");
+        LblLaunchStrength.Text = loc.Get("Set_LaunchStrength");
+        TxtLaunchStrengthHint.Text = loc.Get("Set_LaunchStrengthHint");
         ChkDiagnosticMode.Content = loc.Get("Set_MagDiagnostic");
         BtnResetMag.Content = loc.Get("Set_MagResetDefaults");
 
@@ -117,6 +119,8 @@ public partial class SettingsWindow : Window
         LblDisplayMode.Text = loc.Get("Set_DisplayMode");
         ChkLiftAboveTopmost.Content = loc.Get("Set_LiftAboveTopmost");
         ChkLiftAboveTopmost.ToolTip = loc.Get("Set_LiftAboveTopmostHint");
+        LblBarActivation.Text = loc.Get("Set_BarActivation");
+        TxtBarActivationHint.Text = loc.Get("Set_BarActivationHint");
         LblDefaultClick.Text = loc.Get("Set_ClickBehavior");
         ChkRunningIndicator.Content = loc.Get("Set_ShowIndicator");
         ChkShowNonDocked.Content = loc.Get("Set_ShowNonDocked");
@@ -274,6 +278,11 @@ public partial class SettingsWindow : Window
         SelectByTag(CmbHoverEffect, s.DefaultHoverEffect);
         SelectByTag(CmbLaunchEffect, s.DefaultLaunchEffect);
 
+        // Amplitude of the launch effect: a 1..10 slider, where 5 is the size the
+        // effects were always drawn with.
+        SldLaunchStrength.Value = Math.Clamp(s.LaunchEffectStrength,
+            AppSettings.LaunchEffectStrengthMin, AppSettings.LaunchEffectStrengthMax);
+
         UpdateSliderLabels();
 
         // Position
@@ -303,6 +312,10 @@ public partial class SettingsWindow : Window
         SelectByTag(CmbDisplayMode, s.DisplayMode);
         ChkLiftAboveTopmost.IsChecked = s.LiftAboveTopmost;
         SyncLiftAboveTopmostEnabled();
+
+        foreach (BarActivationMode mode in Enum.GetValues<BarActivationMode>())
+            CmbBarActivation.Items.Add(new ComboBoxItem { Content = loc.Get("Activation_" + mode), Tag = mode });
+        SelectByTag(CmbBarActivation, s.BarActivationMode);
 
         foreach (ClickBehavior behavior in Enum.GetValues<ClickBehavior>())
         {
@@ -392,6 +405,7 @@ public partial class SettingsWindow : Window
         TxtActivateTau.Text = ((int)SldActivateTau.Value) + " ms";
         TxtDeactivateTau.Text = ((int)SldDeactivateTau.Value) + " ms";
         TxtLaunchGlowMs.Text = ((int)SldLaunchGlowMs.Value) + " ms";
+        TxtLaunchStrength.Text = ((int)SldLaunchStrength.Value).ToString();
     }
 
     // ------------------------------------------------------------------
@@ -413,6 +427,12 @@ public partial class SettingsWindow : Window
         ChkLiftAboveTopmost.IsEnabled = alwaysVisible;
         ChkLiftAboveTopmost.ToolTip = L.Current.Get(
             alwaysVisible ? "Set_LiftAboveTopmostHint" : "Set_LiftAboveTopmostDisabledHint");
+
+        // Bringing the bar back to the front is the same story: the other display
+        // modes already keep it on top or hide it, so the choice would do nothing.
+        CmbBarActivation.IsEnabled = alwaysVisible;
+        TxtBarActivationHint.Text = L.Current.Get(
+            alwaysVisible ? "Set_BarActivationHint" : "Set_BarActivationDisabledHint");
     }
 
     private void WireEvents()
@@ -461,6 +481,18 @@ public partial class SettingsWindow : Window
         CmbDisplacement.SelectionChanged += (_, _) => { if (!_loading) { ApplyEngineSettings(); _vm.RaiseMagnificationPreview(); } };
         CmbHoverEffect.SelectionChanged += (_, _) => { if (!_loading) ApplyEffectSettings(); };
         CmbLaunchEffect.SelectionChanged += (_, _) => { if (!_loading) ApplyEffectSettings(); };
+        // The launch-effect amplitude is read by the render loop on every click, so
+        // the slider takes effect immediately — the next click shows the new size.
+        SldLaunchStrength.ValueChanged += (_, _) => { if (!_loading) { UpdateSliderLabels(); ApplyEffectSettings(); } };
+        CmbBarActivation.SelectionChanged += (_, _) =>
+        {
+            if (_loading) return;
+            if (CmbBarActivation.SelectedItem is ComboBoxItem ba && ba.Tag is BarActivationMode mode)
+            {
+                _vm.Settings.BarActivationMode = mode;
+                _vm.SaveDebounced();
+            }
+        };
         foreach (var chk in new[] { ChkScaleBases, ChkScaleReflections, ChkDynamicRelayout, ChkEdgeAnchor, ChkLaunchGlow, ChkDiagnosticMode })
             chk.Checked += (_, _) => { if (!_loading) { ApplyEngineSettings(); _vm.RaiseMagnificationPreview(); } };
         foreach (var chk in new[] { ChkScaleBases, ChkScaleReflections, ChkDynamicRelayout, ChkEdgeAnchor, ChkLaunchGlow, ChkDiagnosticMode })
@@ -577,6 +609,8 @@ public partial class SettingsWindow : Window
             s.DefaultHoverEffect = hover;
         if (CmbLaunchEffect.SelectedItem is ComboBoxItem lb && lb.Tag is HoverEffect launch)
             s.DefaultLaunchEffect = launch;
+        s.LaunchEffectStrength = (int)Math.Clamp(SldLaunchStrength.Value,
+            AppSettings.LaunchEffectStrengthMin, AppSettings.LaunchEffectStrengthMax);
         _vm.SaveDebounced();
     }
 
@@ -836,6 +870,8 @@ public partial class SettingsWindow : Window
 
         if (CmbDisplayMode.SelectedItem is ComboBoxItem di && di.Tag is DisplayMode mode) s.DisplayMode = mode;
         s.LiftAboveTopmost = ChkLiftAboveTopmost.IsChecked == true;
+        if (CmbBarActivation.SelectedItem is ComboBoxItem ba && ba.Tag is BarActivationMode activation)
+            s.BarActivationMode = activation;
         if (CmbDefaultClick.SelectedItem is ComboBoxItem ci && ci.Tag is ClickBehavior click) s.DefaultClickBehavior = click;
         s.ShowRunningIndicator = ChkRunningIndicator.IsChecked == true;
         s.ShowOpenNonDockedApps = ChkShowNonDocked.IsChecked == true;

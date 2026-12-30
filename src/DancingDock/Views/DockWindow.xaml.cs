@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.IO;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -83,6 +84,11 @@ public partial class DockWindow : Window
         public HoverEffect Kind;
         public DateTime Start;
         public double DurationMs;
+        /// <summary>
+        /// Amplitude multiplier (Settings ▸ Animations ▸ launch effect size).
+        /// 1.0 is the size the effects were always drawn with.
+        /// </summary>
+        public double Strength = 1.0;
     }
     private readonly List<EffectAnim> _effects = new();
 
@@ -1253,6 +1259,15 @@ public partial class DockWindow : Window
 
     private void OnRootMouseMove(object sender, MouseEventArgs e)
     {
+        // One activation attempt per pointer entry (the flag is cleared when the
+        // pointer leaves): the bar may be sitting behind another window, and the
+        // user can have chosen to bring it to the front with the mouse-over.
+        if (!_hoverRaiseChecked)
+        {
+            _hoverRaiseChecked = true;
+            RaiseForHoverEntry();
+        }
+
         if (!_vm.Settings.MagnificationEnabled) return;
         _pointerActive = true;
         var p = e.GetPosition(this);
@@ -1263,17 +1278,29 @@ public partial class DockWindow : Window
     private void OnRootMouseLeave(object sender, MouseEventArgs e)
     {
         _pointerActive = false;
+        _hoverRaiseChecked = false;
         EnsureRenderLoop();
     }
+
+    // Set while the pointer is inside the bar, so hover activation fires once per
+    // entry instead of on every mouse move.
+    private bool _hoverRaiseChecked;
 
     // ------------------------------------------------------------------
     // Effects (bounce, glow, swing, fade, lift, zoom)
     // ------------------------------------------------------------------
 
-    private void TriggerEffect(DockSlot slot, HoverEffect kind, double durationMs = 600)
+    private void TriggerEffect(DockSlot slot, HoverEffect kind, double durationMs = 600, double strength = 1.0)
     {
         if (kind == HoverEffect.None || AnimatableOf(slot) == null) return;
-        _effects.Add(new EffectAnim { Slot = slot, Kind = kind, Start = DateTime.UtcNow, DurationMs = durationMs });
+        _effects.Add(new EffectAnim
+        {
+            Slot = slot,
+            Kind = kind,
+            Start = DateTime.UtcNow,
+            DurationMs = durationMs,
+            Strength = strength
+        });
         EnsureRenderLoop();
     }
 
@@ -1312,6 +1339,7 @@ public partial class DockWindow : Window
             }
 
             double wave = Math.Sin(t * Math.PI); // 0 → 1 → 0
+            double amp = eff.Strength;           // launch effect size picked in Settings
 
             switch (eff.Kind)
             {
@@ -1319,26 +1347,27 @@ public partial class DockWindow : Window
                 // per-frame reset is skipped once the engine settles, so any
                 // += / *= accumulation would compound every frame and run away.
                 case HoverEffect.Bounce:
-                    target.CurrentLift = Math.Abs(Math.Sin(t * Math.PI * 3)) * 14 * (1 - t);
+                    target.CurrentLift = Math.Abs(Math.Sin(t * Math.PI * 3)) * 14 * amp * (1 - t);
                     break;
                 case HoverEffect.Glow:
-                    target.CurrentGlow = Math.Max(target.CurrentGlow, wave);
+                    target.CurrentGlow = Math.Max(target.CurrentGlow, Math.Min(1.0, wave * amp));
                     break;
                 case HoverEffect.Swing:
-                    target.CurrentSwing = Math.Sin(t * Math.PI * 4) * 10 * (1 - t);
+                    target.CurrentSwing = Math.Sin(t * Math.PI * 4) * 10 * amp * (1 - t);
                     break;
                 case HoverEffect.Fade:
-                    target.CurrentOpacity = 1 - wave * 0.5;
+                    target.CurrentOpacity = 1 - Math.Min(0.9, wave * 0.5 * amp);
                     break;
                 case HoverEffect.Lift:
-                    target.CurrentLift = 10 * wave;
+                    target.CurrentLift = 10 * amp * wave;
                     break;
                 case HoverEffect.Zoom:
-                    target.CurrentScale = eff.Slot.EngineScale * (1 + 0.12 * wave);
+                    target.CurrentScale = eff.Slot.EngineScale * (1 + 0.12 * amp * wave);
                     break;
                 case HoverEffect.LaunchGlow:
                     // Fast attack, smooth decay halo burst.
                     double env = t < 0.25 ? t / 0.25 : Math.Pow(1.0 - (t - 0.25) / 0.75, 1.6);
+                    env = Math.Min(1.0, env * amp);
                     if (target is IconVisual iconVisual)
                         iconVisual.CurrentLaunchGlow = Math.Max(iconVisual.CurrentLaunchGlow, env);
                     else
@@ -1380,10 +1409,12 @@ public partial class DockWindow : Window
         {
             // The launch effect is a dock-wide choice now (Settings ▸ Animazioni),
             // so icons and widgets behave the same and the bar stays consistent.
-            TriggerEffect(slot, _vm.Settings.DefaultLaunchEffect);
+            // Its amplitude is the "launch effect size" step picked there.
+            double amp = AppSettings.LaunchEffectAmplitude(_vm.Settings.LaunchEffectStrength);
+            TriggerEffect(slot, _vm.Settings.DefaultLaunchEffect, 600, amp);
             // Optional colored halo burst, independent of the magnification wave.
             if (_vm.Settings.LaunchGlowEnabled)
-                TriggerEffect(slot, HoverEffect.LaunchGlow, _vm.Settings.LaunchGlowMs);
+                TriggerEffect(slot, HoverEffect.LaunchGlow, _vm.Settings.LaunchGlowMs, amp);
         }
     }
 
@@ -1393,9 +1424,12 @@ public partial class DockWindow : Window
         // The drag MouseUp handler runs after this one and resets the flag.
         if (_dragging) return;
 
-        // Widgets take the same launch effect as icons (Settings ▸ Animazioni).
+        // Widgets take the same launch effect as icons (Settings ▸ Animazioni),
+        // including its amplitude step.
         var effectSlot = _slots.FirstOrDefault(s => s.Widget == widget);
-        if (effectSlot != null) TriggerEffect(effectSlot, _vm.Settings.DefaultLaunchEffect);
+        if (effectSlot != null)
+            TriggerEffect(effectSlot, _vm.Settings.DefaultLaunchEffect, 600,
+                AppSettings.LaunchEffectAmplitude(_vm.Settings.LaunchEffectStrength));
 
         // Spec §12.4: when the widget is associated with an application, a click
         // launches it (respecting arguments, working directory and the run-as-admin
@@ -2229,29 +2263,46 @@ public partial class DockWindow : Window
     }
 
     /// <summary>
-    /// Debug/verification hook (launched with --debug-effect=&lt;name&gt;, or
-    /// "widget:&lt;name&gt;"): plays one hover/launch effect on the first icon or the
-    /// first widget, so the animation can be captured without hovering a dock that
-    /// other windows sit on top of.
+    /// Debug/verification hook (launched with --debug-effect=&lt;name&gt;): plays one
+    /// effect on the first icon, or on the first widget with the "widget:" prefix, so
+    /// the animation can be captured without hovering a dock that other windows sit
+    /// on top of. The "launch:" prefix (bare "launch" uses the configured effect)
+    /// replays the launch effect with the amplitude step from Settings, which is how
+    /// the Min / Medium / Max sizes were measured.
     /// </summary>
     public void DebugPlayEffect(string spec)
     {
         bool onWidget = spec.StartsWith("widget:", StringComparison.OrdinalIgnoreCase);
-        string name = onWidget ? spec["widget:".Length..] : spec;
+        string rest = onWidget ? spec["widget:".Length..] : spec;
+
+        bool asLaunch = rest.Equals("launch", StringComparison.OrdinalIgnoreCase)
+                     || rest.StartsWith("launch:", StringComparison.OrdinalIgnoreCase);
+        string name = asLaunch
+            ? (rest.Length > "launch:".Length ? rest["launch:".Length..] : string.Empty)
+            : rest;
+
         var slot = onWidget
             ? _slots.FirstOrDefault(s => s.Widget != null)
             : _slots.FirstOrDefault(s => s.Icon != null);
-        if (slot == null || !Enum.TryParse<HoverEffect>(name, true, out var effect))
+        if (slot == null)
         {
-            Logger.Warn($"debug-effect: specifica '{spec}' non utilizzabile.");
+            Logger.Warn($"debug-effect: nessuna {(onWidget ? "icona" : "icona/widget")} disponibile per '{spec}'.");
             return;
         }
-        TriggerEffect(slot, effect, 1400);
+
+        if (!Enum.TryParse<HoverEffect>(name, true, out var effect) || effect == HoverEffect.None)
+        {
+            if (asLaunch && name.Length == 0) effect = _vm.Settings.DefaultLaunchEffect;
+            else { Logger.Warn($"debug-effect: specifica '{spec}' non utilizzabile."); return; }
+        }
+
+        double amplitude = asLaunch ? AppSettings.LaunchEffectAmplitude(_vm.Settings.LaunchEffectStrength) : 1.0;
+        TriggerEffect(slot, effect, 1400, amplitude);
         var face = AnimatableOf(slot);
         var screenOrigin = slot.Element.PointToScreen(new Point(0, 0));
         Logger.Info(
-            $"debug-effect: {effect} su {(onWidget ? "widget" : "icona")} (durata 1400 ms), " +
-            $"slot {_slots.IndexOf(slot)}, tipo {face?.GetType().Name}, " +
+            $"debug-effect: {effect} su {(onWidget ? "widget" : "icona")} (durata 1400 ms, " +
+            $"ampiezza {amplitude:0.00}), slot {_slots.IndexOf(slot)}, tipo {face?.GetType().Name}, " +
             $"elemento {slot.Element.ActualWidth:0}x{slot.Element.ActualHeight:0} a schermo " +
             $"({screenOrigin.X:0},{screenOrigin.Y:0}).");
     }
@@ -2420,6 +2471,9 @@ public partial class DockWindow : Window
                 if (!(pt.x >= wl && pt.x < wl + Width * scale && pt.y >= wt && pt.y < wt + Height * scale))
                 {
                     _pointerActive = false;
+                    // Same reason as OnRootMouseLeave: the next entry must be allowed
+                    // to try hover activation again.
+                    _hoverRaiseChecked = false;
                     EnsureRenderLoop();
                 }
             }
@@ -2658,15 +2712,18 @@ public partial class DockWindow : Window
     /// <summary>
     /// In "Always visible" mode the dock is a plain window, so another app can end
     /// up on top of it. The dock lifts itself back to the front (without activating
-    /// it) only when a click is actually dispatched to it (see
-    /// <see cref="MouseDispatchHook"/>): a click on a covering window never reaches
-    /// the dock, so it can never steal focus from it. If the covering window is
-    /// itself always-on-top, the lift goes into the topmost band instead (optional,
-    /// see <see cref="AppSettings.LiftAboveTopmost"/>). The lift persists: it is
-    /// handed back only when the user clicks another window or activates one that
-    /// overlaps the bar, not when the pointer merely leaves it.
+    /// it) when the user asks for it: by clicking a visible part of the bar, or —
+    /// with <see cref="AppSettings.BarActivationMode"/> set to OnHover — by moving
+    /// the pointer onto it. A click on a covering window never reaches the dock, so
+    /// it can never steal focus from it. If the covering window is itself
+    /// always-on-top, the lift goes into the topmost band instead (optional, see
+    /// <see cref="AppSettings.LiftAboveTopmost"/>). The lift persists: it is handed
+    /// back only when the user clicks another window or activates one that overlaps
+    /// the bar, not when the pointer merely leaves it.
     /// </summary>
-    private void RaiseForReceivedClick()
+    private void RaiseForReceivedClick() => RaiseToFront("a click reached the dock");
+
+    private void RaiseToFront(string reason)
     {
         if (_vm.Settings.DisplayMode != DisplayMode.AlwaysVisible) return;
         if (_dragging) return;
@@ -2696,9 +2753,66 @@ public partial class DockWindow : Window
         _lastFg = NativeMethods.GetForegroundWindow();
         StartLiftWatch();
         Logger.Info(aboveTopmost
-            ? "Dock lifted above the always-on-top window covering it (click reached the dock)."
-            : "Dock lifted above the window covering it (click reached the dock).");
+            ? $"Dock lifted above the always-on-top window covering it ({reason})."
+            : $"Dock lifted above the window covering it ({reason}).");
     }
+
+    /// <summary>
+    /// Hover activation (Settings ▸ Behaviour ▸ "Bring the bar to the front" set to
+    /// "On mouse-over"): moving the pointer onto a visible part of a bar that is
+    /// currently behind a window raises it, so the user does not have to click it
+    /// first. It only fires when something really is in front of the bar: with the
+    /// bar already on top, sweeping the mouse across it must not touch the Z-order.
+    /// </summary>
+    private void RaiseForHoverEntry()
+    {
+        if (_lifted || _dragging || _menuOpen) return;
+        if (_vm.Settings.DisplayMode != DisplayMode.AlwaysVisible) return;
+        if (_vm.Settings.BarActivationMode != BarActivationMode.OnHover) return;
+        if (!SomethingCoversBar()) return;   // the bar is already the topmost thing there
+
+        RaiseToFront("the pointer entered the bar");
+    }
+
+    /// <summary>
+    /// True when a window of another application is stacked in front of the bar and
+    /// overlaps its visible band. The Z-order walk (top-most window first) stops at
+    /// the bar itself, so a window that is merely behind it never counts. Shell
+    /// windows (desktop, taskbar, notification overflow), tool windows and our own
+    /// popups are ignored: they are always around and would make the bar think it is
+    /// covered. The foreground window is deliberately not used here — the window
+    /// that visually covers the bar is not necessarily the focused one.
+    /// </summary>
+    private bool SomethingCoversBar()
+    {
+        IntPtr handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero) return false;
+        uint ownPid = (uint)Environment.ProcessId;
+        bool covered = false;
+
+        NativeMethods.EnumWindowsProc callback = (hwnd, _) =>
+        {
+            if (hwnd == handle) return false;   // reached the bar: nothing above it covers it
+            if (!NativeMethods.IsWindowVisible(hwnd)) return true;
+            if (NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid) == ownPid) return true;
+            int exStyle = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt32();
+            if ((exStyle & NativeMethods.WS_EX_TOOLWINDOW) != 0) return true;   // tooltips and small helpers
+            var className = new StringBuilder(64);
+            NativeMethods.GetClassName(hwnd, className, className.Capacity);
+            if (IsShellWindowClass(className.ToString())) return true;
+            if (WindowOverlapsBand(hwnd)) { covered = true; return false; }
+            return true;
+        };
+        NativeMethods.EnumWindows(callback, IntPtr.Zero);
+        return covered;
+    }
+
+    private static bool IsShellWindowClass(string className) => className switch
+    {
+        "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd"
+            or "NotifyIconOverflowWindow" or "TopLevelWindowForOverflowXamlIsland" => true,
+        _ => false
+    };
 
     // While the dock is lifted, a timer re-checks what can end the lift: a foreground
     // change. The low-level hooks cannot be the only source: a non-elevated process does

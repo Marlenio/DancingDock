@@ -67,6 +67,19 @@ public enum HoverEffect
 }
 
 /// <summary>
+/// How the bar takes the front again when another window sits on top of it in
+/// "Always visible" mode: only when a click actually lands on a visible part of
+/// the bar, or already when the pointer moves onto it.
+/// </summary>
+public enum BarActivationMode
+{
+    /// <summary>Raise the bar on click (default).</summary>
+    OnClick,
+    /// <summary>Raise the bar as soon as the pointer enters a visible part of it.</summary>
+    OnHover
+}
+
+/// <summary>
 /// How much lateral expansion the magnified row is allowed to use. The anchor
 /// point stays fixed in every mode; the limit only controls how far the row may
 /// grow away from it (by compressing gaps and, if necessary, reducing the

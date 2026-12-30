@@ -72,6 +72,25 @@ public class ConfigServiceTests : IDisposable
         Assert.Equal(DockItemType.Separator, loaded.Items[1].Kind);
     }
 
+    /// <summary>
+    /// The two behaviour options must survive a save/load cycle: the bar-activation
+    /// choice is an enum and the launch-effect size a plain 1..10 number.
+    /// </summary>
+    [Fact]
+    public void Save_ThenLoad_BarActivationAndLaunchStrength_RoundTrip()
+    {
+        var service = new ConfigService(_tempDir);
+
+        var config = new AppConfig();
+        config.Settings.BarActivationMode = BarActivationMode.OnHover;
+        config.Settings.LaunchEffectStrength = 9;
+        service.Save(config);
+
+        var loaded = service.Load();
+        Assert.Equal(BarActivationMode.OnHover, loaded.Settings.BarActivationMode);
+        Assert.Equal(9, loaded.Settings.LaunchEffectStrength);
+    }
+
     [Fact]
     public void Save_CreatesBackup_OnSecondSave()
     {

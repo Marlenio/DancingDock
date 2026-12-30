@@ -7,7 +7,7 @@ A native Windows dockbar (dock / launcher bar) with glass 3D theming and Gaussia
 icon magnification, inspired by the classic desktop dock concept. Written in C#
 with WPF and raw Win32/Shell/DWM interop — no Electron, no web technologies.
 
-**Version:** 0.3.3.0 · **License:** Apache 2.0 · **Platform:** Windows 10/11 (x64, arm64)
+**Version:** 0.4.0.0 · **License:** Apache 2.0 · **Platform:** Windows 10/11 (x64, arm64)
 
 ## Features
 
@@ -22,6 +22,13 @@ with WPF and raw Win32/Shell/DWM interop — no Electron, no web technologies.
   falloff); the row position is a deterministic function of the scales and a
   fixed anchor, so nothing chases the pointer or jitters. Configurable radius,
   max scale, curves and animation taus.
+- **Hover and launch effects** — one dock-wide pair of choices (Settings ▸
+  Animations) drives icons and widgets alike: Zoom, Lift, Bounce, Glow, Swing,
+  Fade or a halo burst, with the launch effect sized by a 1..10 slider that
+  scales the displacement, not the timing.
+- **Bar activation** — when another window sits in front of the bar in
+  "Always visible" mode, the bar returns to the front on a click (default) or
+  already when the pointer moves onto it, depending on Settings ▸ Behaviour.
 - **Adaptive background bar** — the translucent bar follows the magnified icons
   frame-by-frame (no ScaleTransform, undistorted corners), with configurable
   padding, fixed/dynamic height and corner radius.

@@ -4,6 +4,45 @@ All notable changes to DancingDock are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.4.0.0] — Bar activation on mouse-over, adjustable launch effect size
+
+### Added
+
+- **The bar can come back to the front on mouse-over.** When a window sits in front
+  of the bar in "Always visible" mode, the bar used to raise itself only when a
+  click actually landed on it. *Settings ▸ Comportamento* now has **Porta la barra
+  in primo piano** with two choices: *Con un click* (the previous, still default
+  behaviour) or *Con il passaggio del mouse*, which raises the bar as soon as the
+  pointer enters a visible part of it. Hover activation only fires when another
+  application really is stacked above the bar's band — the check walks the Z-order
+  and ignores the desktop, the taskbar, tool windows and the app's own popups — so
+  sweeping the mouse over a bar that is already on top changes nothing. The lift
+  still persists until a click elsewhere or a covering foreground window hands the
+  front back.
+- **Launch effect size.** *Settings ▸ Animazioni* has **Ampiezza dell'effetto
+  all'avvio**: a slider from **1 to 10** (1 = smallest) scaling the amplitude of
+  the launch effect — lift height, swing angle, zoom amount, fade depth, glow —
+  without touching its duration. The multiplier is 0.2× at 1, 1.0× at 5 and **3.5×
+  at 10**: the lower half of the slider keeps the old 0.2× per step, the upper half
+  opens up to the big throws. 5 is exactly what the effects were drawn with before
+  the option existed, so an existing configuration looks unchanged. The value
+  applies to icons and widgets alike and is read live: the next click uses it, no
+  Apply.
+
+### Changed
+
+- **The release number is in every file now.** `InformationalVersion` is pinned in
+  the project file, so the shipped `exe` and `dll` report `0.4.0.0` as their
+  product version instead of the SDK default `0.4.0.0+<git commit>`.
+
+### Fixed
+
+- The hover / launch effect pickers listed the launch glow as the raw key
+  `Effect_LaunchGlow`; it is labelled *Halo burst* / *Alone luminoso* now.
+- The tooltip of *Risolleva la barra sopra le finestre sempre in primo piano* still
+  described the pre-0.3.2 click-only behaviour; it now describes bringing the bar
+  back to the front, whichever way that is triggered.
+
 ## [0.3.3.0] — Dock-wide hover and launch effects, one-colour windows and tray menu
 
 ### Changed

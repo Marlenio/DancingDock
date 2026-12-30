@@ -97,6 +97,31 @@ public class AppSettings
     // before the per-item pickers were removed already store these names.
     public HoverEffect DefaultHoverEffect { get; set; } = HoverEffect.Zoom;
     public HoverEffect DefaultLaunchEffect { get; set; } = HoverEffect.Bounce;
+    /// <summary>
+    /// How far the launch effect throws the icon or widget: a 1..10 slider scaling
+    /// the amplitude of the lift / swing / zoom / fade / glow, not its duration.
+    /// <see cref="LaunchEffectStrengthDefault"/> (5) is exactly what the effects
+    /// were always drawn with, so an existing configuration keeps its look; 10 is
+    /// the biggest throw, 3.5×.
+    /// </summary>
+    public int LaunchEffectStrength { get; set; } = LaunchEffectStrengthDefault;
+    public const int LaunchEffectStrengthMin = 1;
+    public const int LaunchEffectStrengthMax = 10;
+    public const int LaunchEffectStrengthDefault = 5;
+
+    /// <summary>
+    /// Amplitude multiplier for a launch-effect step: 1 → 0.2×, 5 → 1.0× (the
+    /// historical size) and 10 → 3.5×. The lower half of the slider keeps the old
+    /// 0.2× per step, the upper half opens up to the big throws; out-of-range
+    /// values are clamped, so a hand edited config cannot make an icon leave the bar.
+    /// </summary>
+    public static double LaunchEffectAmplitude(int strength)
+    {
+        int step = Math.Clamp(strength, LaunchEffectStrengthMin, LaunchEffectStrengthMax);
+        return step <= 5
+            ? 0.2 * step
+            : 1.0 + 0.5 * (step - 5);
+    }
     public HoverEffect AddEffect { get; set; } = HoverEffect.Bounce;
     public HoverEffect RemoveEffect { get; set; } = HoverEffect.Fade;
     public HoverEffect ShowHideEffect { get; set; } = HoverEffect.Fade;
@@ -120,11 +145,16 @@ public class AppSettings
     public DisplayMode DisplayMode { get; set; } = DisplayMode.AlwaysVisible;
     /// <summary>
     /// In "Always visible" mode the dock lives in the normal band, so an
-    /// always-on-top window can sit on it. When this is on, hovering the dock
-    /// lifts it into the topmost band as well, and it drops back as soon as the
-    /// pointer leaves.
+    /// always-on-top window can sit on it. When this is on, the lift the dock
+    /// takes goes into the topmost band as well, i.e. above those windows.
     /// </summary>
     public bool LiftAboveTopmost { get; set; } = true;
+    /// <summary>
+    /// What brings the bar back to the front when a window covers it in
+    /// "Always visible" mode: a click on a visible part of the bar (the default,
+    /// and the only behaviour up to 0.3.3.0) or simply moving the pointer onto it.
+    /// </summary>
+    public BarActivationMode BarActivationMode { get; set; } = BarActivationMode.OnClick;
     public bool AutoHideEnabled { get; set; } = false;
     public int AutoHideShowDelayMs { get; set; } = 150;
     public int AutoHideHideDelayMs { get; set; } = 600;
