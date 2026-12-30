@@ -14,8 +14,14 @@
     Windows; the framework-dependent one is a few hundred KB and needs the .NET
     Desktop Runtime already installed. Debug symbols (.pdb) are dropped from both.
 
+    The GitHub release text lives in the repository under
+    docs/release-notes/<version>.md (tracked, unlike dist/). It is copied next to the
+    archives as dist/release-notes-<version>.md, which is what you feed to
+    'gh release create ... --notes-file'.
+
     Before running it, bump the version in three places: DancingDock.csproj
-    (Version / FileVersion / AssemblyVersion), README.md and CHANGELOG.md.
+    (Version / FileVersion / AssemblyVersion), README.md and CHANGELOG.md - and write
+    docs/release-notes/<version>.md, otherwise the release goes out without notes.
 
 .EXAMPLE
     pwsh -File scripts/release.ps1
@@ -94,4 +100,19 @@ foreach ($package in $packages) {
         (Get-FileHash $target -Algorithm SHA256).Hash) -ForegroundColor Green
 }
 
+# The release text is versioned in the repository; dist/ is not, so copy it next to
+# the archives and hand that path to 'gh release create --notes-file'.
+$notesSource = Join-Path $root "docs/release-notes/$version.md"
+$notesTarget = Join-Path $dist "release-notes-$version.md"
+if (Test-Path $notesSource) {
+    Copy-Item $notesSource $notesTarget -Force
+    Write-Host "  notes: release-notes-$version.md" -ForegroundColor DarkGray
+} else {
+    Write-Warning "No docs/release-notes/$version.md - the GitHub release would have no description."
+}
+
 Write-Host "Packaged in $dist" -ForegroundColor Cyan
+$zipFull = "DancingDock${version}_Windows_x64.zip"
+$zipSlim = "DancingDock${version}_Windows_x64_no_runtime.zip"
+$command = 'gh release create v{0} dist\{1} dist\{2} --title "DancingDock {0}" --notes-file dist\release-notes-{0}.md'
+Write-Host ($command -f $version, $zipFull, $zipSlim) -ForegroundColor Yellow

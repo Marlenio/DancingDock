@@ -167,7 +167,11 @@ follow automatically):
 
 Before running it, bump the version in the three places that carry it:
 `src/DancingDock/DancingDock.csproj` (`Version`, `FileVersion`, `AssemblyVersion`),
-the version line at the top of this README, and a new section in `CHANGELOG.md`.
+the version line at the top of this README, and a new section in `CHANGELOG.md` —
+and write the release text as `docs/release-notes/<version>.md`, which is the one
+file of the release that is versioned. The script copies it to
+`dist\release-notes-<version>.md` and prints the matching `gh release create`
+command, so publishing the two archives on GitHub is a single copy-paste.
 `dist/` is git-ignored; the archives hold the app folder itself, so extracting one
 anywhere gives a runnable `DancingDock.exe`.
 
