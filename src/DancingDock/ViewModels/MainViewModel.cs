@@ -50,7 +50,6 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
     public event Action? LockChanged;
 
     private bool _disposed;
-    private bool? _nonDockedAppsEnabled;
 
     public MainViewModel(string? configDirectory = null, bool safeMode = false)
     {
@@ -68,7 +67,6 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
             {
                 DefaultClickBehavior = previous.DefaultClickBehavior,
                 ShowRunningIndicator = previous.ShowRunningIndicator,
-                ShowOpenNonDockedApps = previous.ShowOpenNonDockedApps,
                 Locked = previous.Locked,
                 Language = previous.Language,
                 AutoStart = previous.AutoStart,
@@ -104,10 +102,7 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         ActiveTheme = WithSharedReflection(startupTheme);
 
         RunningAppService.SetItems(Items);
-        RunningAppService.SetShowNonDocked(Settings.ShowOpenNonDockedApps);
-        _nonDockedAppsEnabled = Settings.ShowOpenNonDockedApps;
         RunningAppService.RunningChanged += OnRunningChanged;
-        RunningAppService.NonDockedWindowsChanged += OnNonDockedWindowsChanged;
         MonitorService.MonitorsChanged += OnMonitorsChanged;
 
         TrayService.ShowHideRequested += OnTrayShowHideRequested;
@@ -117,6 +112,7 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         TrayService.ExitRequested += OnTrayExitRequested;
         TrayService.AboutRequested += OnTrayAboutRequested;
         TrayService.TooltipsEnabledProvider = () => Settings.TooltipsEnabled;
+        TrayService.LockedEnabledProvider = () => Settings.Locked;
         TrayService.TooltipToggleRequested += ToggleTooltips;
     }
 
@@ -154,23 +150,6 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
     private void OnTrayAboutRequested() => AboutRequested?.Invoke();
 
     public event Action? RunningStateChanged;
-    public event Action<IReadOnlyList<RunningAppService.WindowEntry>>? NonDockedWindowsChanged;
-
-    private void OnNonDockedWindowsChanged(IReadOnlyList<RunningAppService.WindowEntry> windows)
-        => NonDockedWindowsChanged?.Invoke(windows);
-
-    private void SyncNonDockedApps()
-    {
-        bool show = Settings.ShowOpenNonDockedApps;
-        RunningAppService.SetShowNonDocked(show);
-        if (!show && _nonDockedAppsEnabled == true)
-        {
-            // RunningAppService does not emit while disabled; explicitly clear
-            // the last non-docked list for subscribers.
-            NonDockedWindowsChanged?.Invoke(Array.Empty<RunningAppService.WindowEntry>());
-        }
-        _nonDockedAppsEnabled = show;
-    }
 
     // ---------- Item management ----------
 
@@ -455,7 +434,6 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         ActiveTheme = importedTheme;
         IconService.ShowShortcutArrows = Settings.ShowShortcutArrows;
         SyncRunningItems();
-        RunningAppService.SetShowNonDocked(Settings.ShowOpenNonDockedApps);
         try { WindowTheme.ApplySetting(Settings.UiTheme); }
         catch (Exception ex) { Logger.Error("Could not apply imported window theme", ex); }
 
@@ -472,7 +450,6 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         Settings.EdgeDistance = Math.Clamp(Settings.EdgeDistance,
             AppSettings.EdgeDistanceMin, AppSettings.EdgeDistanceMax);
         IconService.ShowShortcutArrows = Settings.ShowShortcutArrows;
-        SyncNonDockedApps();
 
         // All callers use this single notification point, after the service
         // synchronization above. ImportConfiguration does not raise it again.
@@ -595,7 +572,6 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         _saveDebounce = null;
 
         RunningAppService.RunningChanged -= OnRunningChanged;
-        RunningAppService.NonDockedWindowsChanged -= OnNonDockedWindowsChanged;
         MonitorService.MonitorsChanged -= OnMonitorsChanged;
         TrayService.ShowHideRequested -= OnTrayShowHideRequested;
         TrayService.SettingsRequested -= OnTraySettingsRequested;
@@ -605,6 +581,7 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         TrayService.AboutRequested -= OnTrayAboutRequested;
         TrayService.TooltipToggleRequested -= ToggleTooltips;
         TrayService.TooltipsEnabledProvider = null;
+        TrayService.LockedEnabledProvider = null;
 
         try { Save(); }
         finally

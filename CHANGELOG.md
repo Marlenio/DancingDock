@@ -4,6 +4,84 @@ All notable changes to DancingDock are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.5.1.0] — Independent-review remediation: running apps, settings honesty and resource discipline
+
+### Fixed
+
+- **Minimized windows are running apps.** The window scan no longer excludes
+  minimized windows: the running indicator stays lit while an app is
+  minimized, and clicking its icon restores and activates the existing window
+  (the previously unreachable `SW_RESTORE` path) instead of launching a second
+  instance. `BringToFront` prefers a visible window and falls back to
+  restoring a minimized one. (The 0.5.0.0 "running-window matching" fix did
+  not cover this case.) Regression-tested with a real minimized window.
+- **Displacement limit honored with a single element.** The lateral
+  displacement budget skipped its scale-reduction stage when the dock held
+  only one element; the budget now applies for any element count. The engine
+  also publishes the budget-reduced scales as the rendered scales, so the
+  drawn icon size and the computed centers can no longer disagree when the
+  budget cuts in.
+- **Edge distance range matches the behavior.** The Position slider offered
+  negative distances that silently behaved like 0 (the dock is always kept
+  inside the work area). The slider and the model range now start at 0 and
+  the comments describe the actual behavior; old configurations with a
+  negative value load clamped to 0, which is what they already looked like.
+- **PowerShell scripts launch.** A `.ps1` dock item is now executed with
+  `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <script>`
+  (arguments supported, `runas` elevates the host) instead of being opened
+  with the default `.ps1` association, which opened the script in an editor.
+- **The "Animation duration" slider is gone.** The setting was never read by
+  the engine (transition timing is driven by the magnification-engine tau
+  sliders). The dead slider and its labels were removed; the
+  `AnimationDurationMs` property stays in the model as documented legacy.
+- **"Show open apps not on the dock" removed.** The checkbox drove a scan
+  branch whose result no UI consumed. The checkbox, the setting and the
+  unused event were removed; old configurations load unchanged (unknown
+  fields are preserved).
+- **Restart hand-off is bounded.** The `--restart-handoff` wait for the
+  single-instance mutex now times out after 15 seconds instead of blocking
+  forever, and an abandoned mutex (old instance crashed) is treated as a
+  successful hand-off instead of quitting with "already running".
+- **Drop position respected for URL/text drops**, matching file drops; the
+  icon-replacement drop hit-test uses the magnified (rendered) bounds instead
+  of the resting size; and the insertion indicator now matches the visible
+  geometry because the wave is held off while an external drag hovers the dock.
+- **Gaussian influence curve is continuous at the radius.** The raw curve was
+  truncated at `exp(-4) ≈ 0.0183`, a small visible step; it is now normalized
+  to reach exactly 0 at the edge of the influence.
+
+### Changed
+
+- **The low-level mouse hook is installed only when a mode needs it**
+  (auto-hide or always-visible lift tracking) and removed otherwise, instead
+  of for the whole process lifetime.
+- **Widgets no longer block the UI thread**: disk, network and recycle-bin
+  queries run on a background task and apply their result on the dispatcher
+  (single-flight, like the GPU widget already did).
+- **Widget update timers are suspended while the dock is hidden** (auto-hide,
+  tray hide, fullscreen), so hidden widgets stop polling the system and
+  rebuilding reflection bitmaps.
+- **Shape-parameter sliders coalesce their rebuilds** (150 ms debounce)
+  instead of rebuilding the whole dock on every slider step.
+- **Tray menu check mark for the lock state**, like the tooltips entry.
+- **Shortcut resolution is cached** (bounded, invalidated per item) so the
+  running-app scan no longer repeats COM `.lnk` resolution every cycle.
+- **The icon disk cache is pruned**: entries untouched for 30 days are
+  deleted at startup and the oldest ones beyond 400 files are trimmed.
+- `AnyWindowOverBar` ignores the app's own windows, matching
+  `SomethingCoversBar`.
+- Removed dead code: `MagnificationEngine.LogicalToVisual`/`VisualToLogical`
+  (unused since the 0.4 layout rewrite) and the never-read
+  `AddEffect`/`RemoveEffect`/`ShowHideEffect` settings. `IconVisual.SetRunning`
+  no longer takes an unused window-count parameter (the count is shown in the
+  tooltip).
+
+### Added
+
+- Regression tests: minimized-window scan/restore (real window), negative
+  edge distance, single-element displacement budget, Gaussian continuity at
+  the radius.
+
 ## [0.5.0.0] — Static review remediation: geometry, persistence, interop and robustness
 
 ### Fixed

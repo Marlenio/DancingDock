@@ -86,7 +86,6 @@ public partial class SettingsWindow : Window
         ChkMagnification.Content = loc.Get("Set_Magnification");
         LblMaxSize.Text = loc.Get("Set_MaxIconSize");
         LblRadius.Text = loc.Get("Set_MagRadiusItems");
-        LblDuration.Text = loc.Get("Set_AnimDuration");
         LblLift.Text = loc.Get("Set_LiftAmount");
 
         LblMagEngine.Text = loc.Get("Set_MagEngine");
@@ -124,7 +123,6 @@ public partial class SettingsWindow : Window
         TxtBarActivationHint.Text = loc.Get("Set_BarActivationHint");
         LblDefaultClick.Text = loc.Get("Set_ClickBehavior");
         ChkRunningIndicator.Content = loc.Get("Set_ShowIndicator");
-        ChkShowNonDocked.Content = loc.Get("Set_ShowNonDocked");
         ChkHideFullscreen.Content = loc.Get("Set_HideFullscreen");
         ChkAnimateAutoHide.Content = loc.Get("Set_AnimateAutoHide");
         ChkTooltips.Content = loc.Get("Set_Tooltips");
@@ -232,7 +230,6 @@ public partial class SettingsWindow : Window
         ChkMagnification.IsChecked = s.MagnificationEnabled;
         SldMaxSize.Value = Clamp(s.MaxIconSize, SldMaxSize);
         SldRadius.Value = Clamp(s.MagnificationRadiusItems, SldRadius);
-        SldDuration.Value = Clamp(s.AnimationDurationMs, SldDuration);
         SldLift.Value = Clamp(s.LiftAmount, SldLift);
 
         // Magnification engine
@@ -331,7 +328,6 @@ public partial class SettingsWindow : Window
         SelectByTag(CmbDefaultClick, s.DefaultClickBehavior);
 
         ChkRunningIndicator.IsChecked = s.ShowRunningIndicator;
-        ChkShowNonDocked.IsChecked = s.ShowOpenNonDockedApps;
         ChkHideFullscreen.IsChecked = s.HideOnFullscreen;
         ChkAnimateAutoHide.IsChecked = s.AnimateAutoHide;
         ChkTooltips.IsChecked = s.TooltipsEnabled;
@@ -426,7 +422,6 @@ public partial class SettingsWindow : Window
         TxtReflectionWidth.Text = ((int)SldReflectionWidth.Value) + "%";
         TxtMaxSize.Text = ((int)SldMaxSize.Value).ToString();
         TxtRadius.Text = SldRadius.Value.ToString("0.0") + "×";
-        TxtDuration.Text = ((int)SldDuration.Value) + " ms";
         TxtLift.Text = ((int)SldLift.Value).ToString();
         TxtWidgetInterval.Text = ((int)SldWidgetInterval.Value) + " ms";
         TxtTooltipOpacity.Text = ((int)SldTooltipOpacity.Value) + "%";
@@ -467,11 +462,12 @@ public partial class SettingsWindow : Window
 
     private void WireEvents()
     {
-        foreach (var slider in new[] { SldIconSize, SldSpacing, SldMaxSize, SldRadius, SldDuration, SldLift, SldWidgetInterval, SldTooltipOpacity })
+        foreach (var slider in new[] { SldIconSize, SldSpacing, SldMaxSize, SldRadius, SldLift, SldWidgetInterval, SldTooltipOpacity })
             slider.ValueChanged += (_, _) => { if (!_loading) UpdateSliderLabels(); };
 
-        // Edge distance: negative values let the dock slide under the taskbar or off
-        // the screen edge (only a sliver stays visible). Applied on Save/Apply.
+        // Edge distance: gap in pixels between the dock and the work-area edge.
+        // The dock is always kept inside the work area, so the value cannot go
+        // below zero. Applied on Save/Apply.
         SldDistance.ValueChanged += (_, _) => { if (!_loading) { UpdateSliderLabels(); ApplyLive(); } };
 
         // Remember whether the user touched the position combos so Apply() only writes
@@ -493,7 +489,7 @@ public partial class SettingsWindow : Window
         };
 
         // Appearance sliders apply in real time so the running dock updates live.
-        foreach (var slider in new[] { SldIconSize, SldSpacing, SldMaxSize, SldDuration, SldLift })
+        foreach (var slider in new[] { SldIconSize, SldSpacing, SldMaxSize, SldLift })
             slider.ValueChanged += (_, _) => { if (!_loading) ApplyLive(); };
 
         // Magnification engine controls: live preview on the running dock.
@@ -802,7 +798,10 @@ public partial class SettingsWindow : Window
                 if (_loading) return;
                 valueText.Text = percent ? ((int)slider.Value) + "%" : ((int)slider.Value).ToString();
                 _vm.Settings.ShapeParams.Set(id, percent ? slider.Value / 100.0 : slider.Value);
-                _vm.RaiseSettingsChanged();
+                // Shape changes rebuild the whole dock visuals; dragging a slider
+                // fires on every step, so coalesce the rebuilds instead of
+                // rebuilding on each tick.
+                QueueShapeParamsRebuild();
             };
 
             var panel = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
@@ -811,6 +810,34 @@ public partial class SettingsWindow : Window
             panel.Children.Add(slider);
             ShapeParamsPanel.Children.Add(panel);
         }
+    }
+
+    // Coalesces shape-parameter rebuilds: dragging a slider would otherwise
+    // rebuild the whole dock visual tree on every value step.
+    private System.Windows.Threading.DispatcherTimer? _shapeParamsDebounce;
+
+    private void QueueShapeParamsRebuild()
+    {
+        _shapeParamsDebounce ??= new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(150)
+        };
+        _shapeParamsDebounce.Stop();
+        _shapeParamsDebounce.Tick -= OnShapeParamsDebounceTick;
+        _shapeParamsDebounce.Tick += OnShapeParamsDebounceTick;
+        _shapeParamsDebounce.Start();
+    }
+
+    private void OnShapeParamsDebounceTick(object? sender, EventArgs e)
+    {
+        _shapeParamsDebounce?.Stop();
+        _vm.RaiseSettingsChanged();
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _shapeParamsDebounce?.Stop();
+        base.OnClosed(e);
     }
 
     /// <summary>
@@ -880,7 +907,6 @@ public partial class SettingsWindow : Window
 
         s.MagnificationEnabled = ChkMagnification.IsChecked == true;
         s.MaxIconSize = SldMaxSize.Value;
-        s.AnimationDurationMs = SldDuration.Value;
         s.LiftAmount = SldLift.Value;
         ApplyEngineSettings();
         ApplyEffectSettings();
@@ -904,7 +930,6 @@ public partial class SettingsWindow : Window
             s.BarActivationMode = activation;
         if (CmbDefaultClick.SelectedItem is ComboBoxItem ci && ci.Tag is ClickBehavior click) s.DefaultClickBehavior = click;
         s.ShowRunningIndicator = ChkRunningIndicator.IsChecked == true;
-        s.ShowOpenNonDockedApps = ChkShowNonDocked.IsChecked == true;
         s.HideOnFullscreen = ChkHideFullscreen.IsChecked == true;
         s.AnimateAutoHide = ChkAnimateAutoHide.IsChecked == true;
         s.TooltipsEnabled = ChkTooltips.IsChecked == true;
@@ -964,7 +989,6 @@ public partial class SettingsWindow : Window
         s.IconSize = SldIconSize.Value;
         s.IconSpacing = SldSpacing.Value;
         s.MaxIconSize = SldMaxSize.Value;
-        s.AnimationDurationMs = SldDuration.Value;
         s.LiftAmount = SldLift.Value;
         if (_edgeTouched && CmbEdge.SelectedItem is ComboBoxItem ei && ei.Tag is DockEdge edge) s.Edge = edge;
         if (_alignTouched && CmbAlignment.SelectedItem is ComboBoxItem ai && ai.Tag is DockAlignment align) s.Alignment = align;

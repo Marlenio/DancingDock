@@ -22,12 +22,29 @@ public class AutoHideMouseService : IDisposable
     public AutoHideMouseService()
     {
         _proc = HookCallback;
+        // The global low-level hook is deliberately NOT installed here: it
+        // costs every mouse event of the system, so it is installed only
+        // while a feature actually needs it (see EnsureHook/ReleaseHook).
+    }
+
+    public bool IsAvailable => _hookId != IntPtr.Zero;
+
+    /// <summary>Installs the low-level mouse hook if it is not installed yet.</summary>
+    public void EnsureHook()
+    {
+        if (_disposed || _hookId != IntPtr.Zero) return;
         _hookId = NativeMethods.SetWindowsHookEx(NativeMethods.WH_MOUSE_LL, _proc, IntPtr.Zero, 0);
         if (_hookId == IntPtr.Zero)
             Logger.Warn("Low-level mouse hook could not be installed; auto-hide will be unavailable.");
     }
 
-    public bool IsAvailable => _hookId != IntPtr.Zero;
+    /// <summary>Removes the low-level mouse hook when no feature needs it anymore.</summary>
+    public void ReleaseHook()
+    {
+        if (_hookId == IntPtr.Zero) return;
+        NativeMethods.UnhookWindowsHookEx(_hookId);
+        _hookId = IntPtr.Zero;
+    }
 
     private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
@@ -58,11 +75,7 @@ public class AutoHideMouseService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        if (_hookId != IntPtr.Zero)
-        {
-            NativeMethods.UnhookWindowsHookEx(_hookId);
-            _hookId = IntPtr.Zero;
-        }
+        ReleaseHook();
         GC.SuppressFinalize(this);
     }
 }

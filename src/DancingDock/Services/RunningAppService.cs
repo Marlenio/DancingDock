@@ -27,9 +27,6 @@ public class RunningAppService : IDisposable
     /// <summary>Raised on the UI thread after each scan with per-item state.</summary>
     public event Action<Dictionary<Guid, RunningAppInfo>>? RunningChanged;
 
-    /// <summary>Raised with windows that are not represented on the dock.</summary>
-    public event Action<IReadOnlyList<WindowEntry>>? NonDockedWindowsChanged;
-
     public IReadOnlyList<WindowEntry> LastScan => _lastScan;
 
     public void Start(int intervalMs)
@@ -72,7 +69,10 @@ public class RunningAppService : IDisposable
                 try
                 {
                     if (!NativeMethods.IsWindowVisible(hWnd)) return true;
-                    if (NativeMethods.IsIconic(hWnd)) return true;
+                    // Minimized windows stay in the scan: an app that is
+                    // minimized is still running, its indicator must stay lit
+                    // and BringToFront must restore it (SW_RESTORE below)
+                    // instead of letting the click launch a second instance.
 
                     int len = NativeMethods.GetWindowTextLength(hWnd);
                     string title = string.Empty;
@@ -137,17 +137,7 @@ public class RunningAppService : IDisposable
         {
             Logger.Error("RunningChanged handler failed", ex);
         }
-
-        if (_showNonDocked)
-        {
-            var dockedHandles = new HashSet<IntPtr>(entries.Where(e => items.Any(i => Matches(i, e))).Select(e => e.Handle));
-            var nonDocked = entries.Where(e => !dockedHandles.Contains(e.Handle) && !string.IsNullOrEmpty(e.ProcessPath)).ToList();
-            try { NonDockedWindowsChanged?.Invoke(nonDocked); } catch { /* ignore */ }
-        }
     }
-
-    private bool _showNonDocked;
-    public void SetShowNonDocked(bool value) => _showNonDocked = value;
 
     private static bool Matches(DockItem item, WindowEntry entry)
     {
@@ -290,11 +280,14 @@ public class RunningAppService : IDisposable
         return string.Empty;
     }
 
-    /// <summary>Brings the first window of the item to the foreground.</summary>
+    /// <summary>Brings the first window of the item to the foreground,
+    /// restoring it first when it is minimized. Visible windows are preferred
+    /// over minimized ones.</summary>
     public bool BringToFront(DockItem item)
     {
         Scan();
-        var match = _lastScan.FirstOrDefault(e => Matches(item, e));
+        var match = _lastScan.FirstOrDefault(e => Matches(item, e) && !NativeMethods.IsIconic(e.Handle))
+                 ?? _lastScan.FirstOrDefault(e => Matches(item, e));
         if (match == null || match.Handle == IntPtr.Zero) return false;
 
         if (NativeMethods.IsIconic(match.Handle))

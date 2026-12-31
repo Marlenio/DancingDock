@@ -4,9 +4,8 @@ using Xunit;
 namespace DancingDock.Tests;
 
 /// <summary>
-/// Tests for the pure magnification math: influence curves, scale factors,
-/// frame-rate independent smoothing and the monotonic logical &lt;-&gt; visual
-/// coordinate mapping.
+/// Tests for the pure magnification math: influence curves, scale factors and
+/// frame-rate independent smoothing.
 /// </summary>
 public class MagnificationEngineTests
 {
@@ -36,6 +35,17 @@ public class MagnificationEngineTests
     public void Influence_AtPointer_IsOne(MagnificationCurve curve)
     {
         Assert.Equal(1.0, MagnificationEngine.Influence(0, 140, curve), 6);
+    }
+
+    [Fact]
+    public void Influence_Gaussian_IsContinuousAtTheRadius()
+    {
+        // Regression (DD-13): the raw Gaussian was truncated at the radius
+        // while still at exp(-4) ~ 0.0183, producing a small visible step.
+        // The normalized curve must approach 0 at the edge of the support.
+        const double radius = 140;
+        double justInside = MagnificationEngine.Influence(radius - 1e-9, radius, MagnificationCurve.Gaussian);
+        Assert.True(justInside < 1e-5, $"Gaussian jumps to {justInside} at the radius edge");
     }
 
     [Fact]
@@ -180,51 +190,5 @@ public class MagnificationEngineTests
 
         for (int i = 1; i < centers.Length; i++)
             Assert.True(centers[i] > centers[i - 1], $"center {i} not greater than {i - 1}");
-    }
-
-    // ------------------------------------------------------------------
-    // Logical <-> Visual mapping
-    // ------------------------------------------------------------------
-
-    [Fact]
-    public void LogicalToVisual_AtRest_IsIdentity()
-    {
-        double[] sizes = { 48, 48, 48 };
-        double[] scales = { 1.0, 1.0, 1.0 };
-        double[] restCenters = { 24, 80, 136 };
-
-        Assert.Equal(24, MagnificationEngine.LogicalToVisual(24, restCenters, sizes, 8, scales), 6);
-        Assert.Equal(100, MagnificationEngine.LogicalToVisual(100, restCenters, sizes, 8, scales), 6);
-    }
-
-    [Fact]
-    public void LogicalToVisual_VisualToLogical_RoundTrips()
-    {
-        double[] sizes = { 48, 48, 48 };
-        double[] scales = { 1.0, 1.5, 2.0 };
-        double[] restCenters = { 24, 80, 136 };
-
-        for (double logical = 0; logical <= 176; logical += 7)
-        {
-            double visual = MagnificationEngine.LogicalToVisual(logical, restCenters, sizes, 8, scales);
-            double back = MagnificationEngine.VisualToLogical(visual, restCenters, sizes, 8, scales);
-            Assert.Equal(logical, back, 6);
-        }
-    }
-
-    [Fact]
-    public void LogicalToVisual_IsMonotonic()
-    {
-        double[] sizes = { 48, 48, 48 };
-        double[] scales = { 1.0, 1.5, 2.0 };
-        double[] restCenters = { 24, 80, 136 };
-
-        double previous = double.NegativeInfinity;
-        for (double logical = 0; logical <= 176; logical += 3)
-        {
-            double visual = MagnificationEngine.LogicalToVisual(logical, restCenters, sizes, 8, scales);
-            Assert.True(visual > previous, "mapping is not monotonic");
-            previous = visual;
-        }
     }
 }

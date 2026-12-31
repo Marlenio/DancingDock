@@ -44,6 +44,12 @@ public static class AppLauncher
                      && !target.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase));
             bool shellAssociated = isFolder || isAssociatedFile;
 
+            // Windows' default association for .ps1 opens the script in an
+            // editor instead of running it, so scripts are executed explicitly
+            // with Windows PowerShell (present on every Windows 10/11).
+            bool isPowerShellScript = File.Exists(target)
+                && target.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase);
+
             // Shell associations and URLs do not reliably accept arbitrary
             // parameters, including when the runas verb is requested.
             if (!string.IsNullOrEmpty(arguments) && (isUrl || shellAssociated))
@@ -57,6 +63,16 @@ public static class AppLauncher
                 if (!target.StartsWith("http", StringComparison.OrdinalIgnoreCase))
                     target = "https://" + target;
                 psi.FileName = target;
+            }
+            else if (isPowerShellScript)
+            {
+                string powershell = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.System),
+                    "WindowsPowerShell", "v1.0", "powershell.exe");
+                psi.FileName = powershell;
+                psi.Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{target}\"";
+                if (!string.IsNullOrEmpty(arguments)) psi.Arguments += " " + arguments;
+                if (item.RunAsAdmin) psi.Verb = "runas";
             }
             else if (item.RunAsAdmin)
             {

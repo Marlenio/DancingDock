@@ -155,12 +155,6 @@
                             <Slider x:Name="SldRadius" Minimum="0.5" Maximum="5" TickFrequency="0.1"/>
                         </DockPanel>
 
-                        <TextBlock x:Name="LblDuration" FontWeight="SemiBold" Margin="0,12,0,4"/>
-                        <DockPanel Margin="0,0,0,4">
-                            <TextBlock x:Name="TxtDuration" DockPanel.Dock="Right" Width="52" TextAlignment="Right"/>
-                            <Slider x:Name="SldDuration" Minimum="0" Maximum="600" TickFrequency="20" IsSnapToTickEnabled="True"/>
-                        </DockPanel>
-
                         <TextBlock x:Name="LblLift" FontWeight="SemiBold" Margin="0,12,0,4"/>
                         <DockPanel Margin="0,0,0,4">
                             <TextBlock x:Name="TxtLift" DockPanel.Dock="Right" Width="40" TextAlignment="Right"/>
@@ -260,7 +254,7 @@
                         <ComboBox x:Name="CmbMonitor" Margin="0,0,0,12"/>
 
                         <TextBlock x:Name="LblDistance" FontWeight="SemiBold" Margin="0,8,0,4"/>
-                        <Slider x:Name="SldDistance" Minimum="-10" Maximum="300" TickFrequency="5" Margin="0,0,0,4"/>
+                        <Slider x:Name="SldDistance" Minimum="0" Maximum="300" TickFrequency="5" Margin="0,0,0,4"/>
                         <TextBox x:Name="TxtDistance" Margin="0,0,0,12"/>
 
                         <TextBlock x:Name="LblOffset" FontWeight="SemiBold" Margin="0,8,0,4"/>
@@ -289,7 +283,6 @@
                         <ComboBox x:Name="CmbDefaultClick" Margin="0,0,0,12"/>
 
                         <CheckBox x:Name="ChkRunningIndicator" Margin="0,6"/>
-                        <CheckBox x:Name="ChkShowNonDocked" Margin="0,6"/>
                         <CheckBox x:Name="ChkHideFullscreen" Margin="0,6"/>
                         <CheckBox x:Name="ChkAnimateAutoHide" Margin="0,6"/>
                         <CheckBox x:Name="ChkTooltips" Margin="0,6"/>

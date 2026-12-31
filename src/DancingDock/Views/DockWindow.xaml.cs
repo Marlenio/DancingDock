@@ -119,6 +119,9 @@ public partial class DockWindow : Window
     private Point _dragStartPos;
     private bool _dragging;
     private int _insertionIndex = -1;
+    // True while an external drag (Explorer/Desktop) hovers the dock: the wave
+    // is held off so the insertion indicator matches the visible geometry.
+    private bool _externalDragOver;
 
     private bool _loaded;
     private SettingsWindow? _settingsWindow;
@@ -138,7 +141,12 @@ public partial class DockWindow : Window
 
         RootGrid.AllowDrop = true;
         RootGrid.DragOver += OnDragOver;
-        RootGrid.DragLeave += (_, _) => DropIndicator.Visibility = Visibility.Collapsed;
+        RootGrid.DragLeave += (_, _) =>
+        {
+            DropIndicator.Visibility = Visibility.Collapsed;
+            _externalDragOver = false;
+            EnsureRenderLoop();
+        };
         RootGrid.Drop += OnDrop;
         RootGrid.MouseMove += OnRootMouseMove;
         RootGrid.MouseLeave += OnRootMouseLeave;
@@ -320,6 +328,8 @@ public partial class DockWindow : Window
         bool want = mode == DisplayMode.AutoHide || mode == DisplayMode.AlwaysVisible;
         if (want && !_cursorHooked)
         {
+            // Install the global low-level hook only while a mode needs it.
+            _vm.MouseService.EnsureHook();
             _vm.MouseService.CursorMoved += OnGlobalCursorMoved;
             _vm.MouseService.MouseClicked += OnGlobalMouseClicked;
             _cursorHooked = true;
@@ -329,6 +339,7 @@ public partial class DockWindow : Window
             _vm.MouseService.CursorMoved -= OnGlobalCursorMoved;
             _vm.MouseService.MouseClicked -= OnGlobalMouseClicked;
             _cursorHooked = false;
+            _vm.MouseService.ReleaseHook();
         }
     }
 
@@ -483,7 +494,9 @@ public partial class DockWindow : Window
                 // Per-widget update interval override (spec §12.3): when the item carries
                 // its own interval, it wins over the global setting.
                 widget.UpdateIntervalMs = item.WidgetUpdateIntervalMs ?? _vm.Settings.WidgetUpdateIntervalMs;
-                widget.StartTimer();
+                // While the dock is hidden the timers stay suspended; the
+                // ResumeWidgetTimers call on show restarts them.
+                if (!_widgetsSuspended) widget.StartTimer();
                 widget.MouseLeftButtonUp += (_, _) => OnWidgetClick(widget);
                 widget.MouseRightButtonUp += (_, e) => OnWidgetContextMenu(widget, e);
                 widget.MouseEnter += (_, _) => ScheduleWidgetTooltip(widget);
@@ -1178,7 +1191,10 @@ public partial class DockWindow : Window
         _diagFrames++;
 
         var settings = _vm.Settings;
-        bool magEnabled = settings.MagnificationEnabled && !_dragging;
+        // The insertion indicator and the drop hit-test use the rest geometry,
+        // so the wave is also held off while an external drag hovers the dock
+        // (same reason as for the internal drag).
+        bool magEnabled = settings.MagnificationEnabled && !_dragging && !_externalDragOver;
 
         // Advance the centralized animation engine (monotonic dt, exponential
         // smoothing, deterministic anchored layout). Returns false once settled.
@@ -1966,6 +1982,11 @@ public partial class DockWindow : Window
         if (hasFiles || hasText || hasUri)
         {
             e.Effects = DragDropEffects.Copy;
+            if (!_externalDragOver)
+            {
+                _externalDragOver = true;
+                EnsureRenderLoop(); // let the wave settle out of the way
+            }
             var p = e.GetPosition(IconsCanvas);
             int index = ComputeInsertionIndex(_isHorizontal ? p.X : p.Y);
             _insertionIndex = index;
@@ -2031,7 +2052,8 @@ public partial class DockWindow : Window
                 if (!string.IsNullOrWhiteSpace(url))
                 {
                     var item = _vm.CreateItemFromPath(url);
-                    _vm.AddItem(item);
+                    int insertAt = _insertionIndex >= 0 ? _insertionIndex : _vm.Items.Count;
+                    _vm.AddItem(item, Math.Min(insertAt, _vm.Items.Count));
                 }
             }
             else if (e.Data.GetDataPresent(DataFormats.Text))
@@ -2040,7 +2062,8 @@ public partial class DockWindow : Window
                 if (!string.IsNullOrWhiteSpace(text) && (text.StartsWith("http") || File.Exists(text)))
                 {
                     var item = _vm.CreateItemFromPath(text);
-                    _vm.AddItem(item);
+                    int insertAt = _insertionIndex >= 0 ? _insertionIndex : _vm.Items.Count;
+                    _vm.AddItem(item, Math.Min(insertAt, _vm.Items.Count));
                 }
             }
         }
@@ -2051,6 +2074,8 @@ public partial class DockWindow : Window
         finally
         {
             _insertionIndex = -1;
+            _externalDragOver = false;
+            EnsureRenderLoop();
         }
     }
 
@@ -2060,8 +2085,31 @@ public partial class DockWindow : Window
         foreach (var slot in _slots)
         {
             if (slot.Icon == null) continue;
-            var bounds = new Rect(Canvas.GetLeft(slot.Element), Canvas.GetTop(slot.Element),
-                slot.Element.Width, slot.Element.Height);
+            // The icon may be magnified by the engine's RenderTransform at drop
+            // time: hit-test the transformed bounds, not the resting size.
+            var bounds = new Rect(0, 0, slot.Element.Width, slot.Element.Height);
+            var transform = slot.Element.RenderTransform;
+            if (transform != null)
+            {
+                var gt = transform.Value;
+                Point min = new(double.MaxValue, double.MaxValue);
+                Point max = new(double.MinValue, double.MinValue);
+                foreach (var corner in new[]
+                {
+                    gt.Transform(new Point(bounds.Left, bounds.Top)),
+                    gt.Transform(new Point(bounds.Right, bounds.Top)),
+                    gt.Transform(new Point(bounds.Left, bounds.Bottom)),
+                    gt.Transform(new Point(bounds.Right, bounds.Bottom)),
+                })
+                {
+                    min.X = Math.Min(min.X, corner.X);
+                    min.Y = Math.Min(min.Y, corner.Y);
+                    max.X = Math.Max(max.X, corner.X);
+                    max.Y = Math.Max(max.Y, corner.Y);
+                }
+                bounds = new Rect(min, max);
+            }
+            bounds.Offset(Canvas.GetLeft(slot.Element), Canvas.GetTop(slot.Element));
             if (bounds.Contains(p)) return slot;
         }
         return null;
@@ -3163,11 +3211,15 @@ public partial class DockWindow : Window
     private bool AnyWindowOverBar()
     {
         IntPtr handle = new WindowInteropHelper(this).Handle;
+        uint ownPid = (uint)Environment.ProcessId;
         bool found = false;
         NativeMethods.EnumWindows((IntPtr hWnd, IntPtr _) =>
         {
             if (hWnd == handle) return true;
             if (!NativeMethods.IsWindowVisible(hWnd)) return true;
+            // Our own windows (settings, dialogs, tooltips) must not count as
+            // "another app stacked above the bar" (same rule as SomethingCoversBar).
+            if (NativeMethods.GetWindowThreadProcessId(hWnd, out uint pid) == ownPid) return true;
             if (IsTopmostWindow(hWnd)) return true;
             if (!WindowOverlapsBand(hWnd)) return true;
             found = true;
@@ -3229,10 +3281,31 @@ public partial class DockWindow : Window
         catch { /* ignore */ }
     }
 
+    // While the dock is hidden (auto-hide, tray hide, fullscreen) the widget
+    // update timers are suspended: Visibility.Hidden does not unload the
+    // widgets, so without this they keep polling the system and rebuilding
+    // reflection bitmaps for an invisible bar.
+    private bool _widgetsSuspended;
+
+    private void SuspendWidgetTimers()
+    {
+        if (_widgetsSuspended) return;
+        _widgetsSuspended = true;
+        foreach (var slot in _slots) slot.Widget?.StopTimer();
+    }
+
+    private void ResumeWidgetTimers()
+    {
+        if (!_widgetsSuspended) return;
+        _widgetsSuspended = false;
+        foreach (var slot in _slots) slot.Widget?.StartTimer();
+    }
+
     private void ShowDockInstant()
     {
         _autoHideVisible = true;
         _userHidden = false; // a display-mode change always brings the dock back
+        ResumeWidgetTimers();
         // A previous auto-hide may have left a completed opacity animation holding
         // the window at 0 (FillBehavior.HoldEnd outranks a local value), so clear it
         // before setting Opacity, otherwise the dock stays invisible after a mode
@@ -3246,6 +3319,7 @@ public partial class DockWindow : Window
     private void HideDockInstant()
     {
         _autoHideVisible = false;
+        SuspendWidgetTimers();
         Visibility = Visibility.Hidden;
         Opacity = 0;
     }
@@ -3254,6 +3328,7 @@ public partial class DockWindow : Window
     {
         if (_autoHideVisible) return;
         _autoHideVisible = true;
+        ResumeWidgetTimers();
         Visibility = Visibility.Visible;
         PositionDock();
 
@@ -3276,6 +3351,7 @@ public partial class DockWindow : Window
     {
         if (!_autoHideVisible) return;
         _autoHideVisible = false;
+        SuspendWidgetTimers();
 
         if (_vm.Settings.AnimateAutoHide)
         {
@@ -3804,13 +3880,13 @@ public partial class DockWindow : Window
     {
         if (!_vm.Settings.ShowRunningIndicator) 
         {
-            foreach (var slot in _slots) slot.Icon?.SetRunning(false, 0);
+            foreach (var slot in _slots) slot.Icon?.SetRunning(false);
             return;
         }
         foreach (var slot in _slots)
         {
             if (slot.Icon != null && slot.Item != null)
-                slot.Icon.SetRunning(slot.Item.IsRunning, slot.Item.WindowCount);
+                slot.Icon.SetRunning(slot.Item.IsRunning);
         }
     }
 

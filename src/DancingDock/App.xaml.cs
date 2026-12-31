@@ -40,8 +40,16 @@ public partial class App : Application
             {
                 // The old instance releases the mutex immediately before its
                 // exit request. Waiting avoids a timeout race where both
-                // instances exit and no replacement remains.
-                if (_mutex.WaitOne()) createdNew = true;
+                // instances exit and no replacement remains. The wait is
+                // bounded: if the old instance hangs and never releases, the
+                // replacement must not block forever on startup.
+                if (_mutex.WaitOne(TimeSpan.FromSeconds(15))) createdNew = true;
+            }
+            catch (AbandonedMutexException)
+            {
+                // The old instance died without releasing: the wait still
+                // grants ownership, so the hand-off succeeded.
+                createdNew = true;
             }
             catch (Exception ex)
             {

@@ -122,20 +122,17 @@ public class AppSettings
             ? 0.2 * step
             : 1.0 + 0.5 * (step - 5);
     }
-    public HoverEffect AddEffect { get; set; } = HoverEffect.Bounce;
-    public HoverEffect RemoveEffect { get; set; } = HoverEffect.Fade;
-    public HoverEffect ShowHideEffect { get; set; } = HoverEffect.Fade;
 
     // Positioning
     public DockEdge Edge { get; set; } = DockEdge.Bottom;
     public DockAlignment Alignment { get; set; } = DockAlignment.Center;
     /// <summary>
-    /// Distance from the screen edge in pixels. Negative values slide the dock under
-    /// the taskbar or off the edge; the range the Settings window offers is
-    /// <see cref="EdgeDistanceMin"/>..<see cref="EdgeDistanceMax"/>.
+    /// Distance from the work-area edge in pixels. The dock is always kept inside
+    /// the work area, so the distance cannot be negative; the range the Settings
+    /// window offers is <see cref="EdgeDistanceMin"/>..<see cref="EdgeDistanceMax"/>.
     /// </summary>
     public int EdgeDistance { get; set; } = 8;
-    public const int EdgeDistanceMin = -10;
+    public const int EdgeDistanceMin = 0;
     public const int EdgeDistanceMax = 300;
     public int Offset { get; set; } = 0;
     /// <summary>Monitor device name, or empty for the primary monitor.</summary>
@@ -165,7 +162,6 @@ public class AppSettings
     // Behavior
     public ClickBehavior DefaultClickBehavior { get; set; } = ClickBehavior.ActivateExisting;
     public bool ShowRunningIndicator { get; set; } = true;
-    public bool ShowOpenNonDockedApps { get; set; } = false;
     public bool Locked { get; set; } = false;
     public int TooltipDelayMs { get; set; } = 400;
     public bool TooltipsEnabled { get; set; } = true;

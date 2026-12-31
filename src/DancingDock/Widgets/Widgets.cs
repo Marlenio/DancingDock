@@ -262,6 +262,40 @@ public abstract class WidgetVisual : FrameworkElement, IDockAnimatable
         _timer = null;
     }
 
+    private bool _queryRunning;
+
+    /// <summary>
+    /// Runs a blocking system query off the UI thread and marshals the apply
+    /// step back onto it, so slow providers (disk, network, shell) never
+    /// freeze the dock. Single-flight: while a query is in flight, later
+    /// ticks skip instead of piling up. The apply step runs on the UI thread
+    /// and refreshes the reflection and the visual.
+    /// </summary>
+    protected void QueryAsync(Action backgroundQuery, Action applyOnUi)
+    {
+        if (_queryRunning) return;
+        _queryRunning = true;
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            try { backgroundQuery(); }
+            catch { /* keep last values */ }
+            finally
+            {
+                try
+                {
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        _queryRunning = false;
+                        try { applyOnUi(); } catch { /* keep last values */ }
+                        RebuildReflectionBitmap();
+                        InvalidateVisual();
+                    }));
+                }
+                catch { /* dispatcher is shutting down; the widget is going away */ }
+            }
+        });
+    }
+
     /// <summary>Refresh internal data. Called on the UI thread.</summary>
     public virtual void Update() { }
 
@@ -837,20 +871,34 @@ public class DiskWidget : WidgetVisual
 
     public override void Update()
     {
-        try
-        {
-            // Prefer the user-selected drive (Disk menu); fall back to the system drive.
-            string root = !string.IsNullOrWhiteSpace(Item.WidgetDisk)
-                ? Item.WidgetDisk.TrimEnd('\\', ':') + ":\\"
-                : (Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.System)) ?? "C:\\");
-            var drive = new DriveInfo(root);
-            _drive = drive.Name.TrimEnd('\\', ':');
-            _totalBytes = drive.TotalSize;
-            _freeBytes = drive.AvailableFreeSpace;
-            if (drive.TotalSize > 0)
-                _percent = 100.0 * (drive.TotalSize - drive.AvailableFreeSpace) / drive.TotalSize;
-        }
-        catch { /* keep last */ }
+        // Prefer the user-selected drive (Disk menu); fall back to the system drive.
+        string root = !string.IsNullOrWhiteSpace(Item.WidgetDisk)
+            ? Item.WidgetDisk.TrimEnd('\\', ':') + ":\\"
+            : (Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.System)) ?? "C:\\");
+
+        // DriveInfo on a slow or unreachable (network) drive can block for a
+        // long time: query off the UI thread and apply the sample there.
+        string? name = null; long total = 0, free = 0; bool ok = false;
+        QueryAsync(
+            () =>
+            {
+                var drive = new DriveInfo(root);
+                total = drive.TotalSize;
+                if (total > 0)
+                {
+                    free = drive.AvailableFreeSpace;
+                    name = drive.Name.TrimEnd('\\', ':');
+                    ok = true;
+                }
+            },
+            () =>
+            {
+                if (!ok || name == null) return;
+                _drive = name;
+                _totalBytes = total;
+                _freeBytes = free;
+                _percent = 100.0 * (total - free) / total;
+            });
     }
 
     public override string? GetTooltipInfo()
@@ -875,18 +923,33 @@ public class NetworkWidget : WidgetVisual
 
     public override void Update()
     {
+        // GetAllNetworkInterfaces + GetIPStatistics can take tens of ms and
+        // stall on disabled or VPN interfaces: sample off the UI thread and
+        // compute the rate from the sample on it.
+        ulong received = 0, sent = 0; bool ok = false;
+        QueryAsync(
+            () =>
+            {
+                foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                    var stats = ni.GetIPStatistics();
+                    received += (ulong)Math.Max(0, stats.BytesReceived);
+                    sent += (ulong)Math.Max(0, stats.BytesSent);
+                }
+                ok = true;
+            },
+            () =>
+            {
+                if (ok) ApplyNetworkSample(received, sent);
+            });
+    }
+
+    private void ApplyNetworkSample(ulong received, ulong sent)
+    {
         try
         {
-            ulong received = 0, sent = 0;
-            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
-            {
-                if (ni.OperationalStatus != OperationalStatus.Up) continue;
-                if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
-                var stats = ni.GetIPStatistics();
-                received += (ulong)Math.Max(0, stats.BytesReceived);
-                sent += (ulong)Math.Max(0, stats.BytesSent);
-            }
-
             long now = Stopwatch.GetTimestamp();
             double dt = MagnificationEngine.MonotonicElapsedSeconds(_lastTimestamp, now);
             if (double.IsNaN(dt) || dt < 0) dt = 0;
@@ -1407,16 +1470,26 @@ public class RecycleBinWidget : WidgetVisual
 
     public override void Update()
     {
-        try
-        {
-            var info = new NativeMethods.SHQUERYRBINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.SHQUERYRBINFO>() };
-            if (NativeMethods.SHQueryRecycleBin(null, ref info) == 0)
+        // SHQueryRecycleBin walks the bin and can take a while on large bins:
+        // query off the UI thread and apply the result there.
+        long items = 0, size = 0; bool ok = false;
+        QueryAsync(
+            () =>
             {
-                _itemCount = info.i64NumItems;
-                _sizeBytes = info.i64Size;
-            }
-        }
-        catch { /* keep last */ }
+                var info = new NativeMethods.SHQUERYRBINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.SHQUERYRBINFO>() };
+                if (NativeMethods.SHQueryRecycleBin(null, ref info) == 0)
+                {
+                    items = info.i64NumItems;
+                    size = info.i64Size;
+                    ok = true;
+                }
+            },
+            () =>
+            {
+                if (!ok) return;
+                _itemCount = items;
+                _sizeBytes = size;
+            });
     }
 
     public bool IsEmpty => _itemCount == 0;

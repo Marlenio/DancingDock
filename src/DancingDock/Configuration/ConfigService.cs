@@ -252,9 +252,6 @@ public class ConfigService
         if (!Enum.IsDefined(s.DefaultClickBehavior)) s.DefaultClickBehavior = ClickBehavior.ActivateExisting;
         if (!Enum.IsDefined(s.DefaultHoverEffect)) s.DefaultHoverEffect = HoverEffect.Zoom;
         if (!Enum.IsDefined(s.DefaultLaunchEffect)) s.DefaultLaunchEffect = HoverEffect.Bounce;
-        if (!Enum.IsDefined(s.AddEffect)) s.AddEffect = HoverEffect.Bounce;
-        if (!Enum.IsDefined(s.RemoveEffect)) s.RemoveEffect = HoverEffect.Fade;
-        if (!Enum.IsDefined(s.ShowHideEffect)) s.ShowHideEffect = HoverEffect.Fade;
 
         s.ShapeParams ??= new DockShapeSettings();
         NormalizeShapeParams(s.ShapeParams);
@@ -371,9 +368,6 @@ public class ConfigService
         RequireEnum(s.DefaultClickBehavior, nameof(s.DefaultClickBehavior));
         RequireEnum(s.DefaultHoverEffect, nameof(s.DefaultHoverEffect));
         RequireEnum(s.DefaultLaunchEffect, nameof(s.DefaultLaunchEffect));
-        RequireEnum(s.AddEffect, nameof(s.AddEffect));
-        RequireEnum(s.RemoveEffect, nameof(s.RemoveEffect));
-        RequireEnum(s.ShowHideEffect, nameof(s.ShowHideEffect));
 
         RequireRange(s.IconSize, 24, 96, nameof(s.IconSize));
         RequireRange(s.IconSpacing, 0, 40, nameof(s.IconSpacing));

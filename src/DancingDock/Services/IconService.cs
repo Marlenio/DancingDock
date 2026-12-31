@@ -55,6 +55,52 @@ public class IconService : IDisposable
         _cacheDirectory = cacheDirectory;
         Directory.CreateDirectory(cacheDirectory);
         SweepStaleCacheFiles();
+        PruneDiskCache();
+    }
+
+    // The disk cache holds one PNG per item per rendered size (the icon size
+    // slider generates a new key per size), so it grows slowly forever. Keep
+    // it bounded: delete files not rewritten for 30 days, then the oldest
+    // ones until at most MaxDiskCacheFiles remain. Deleted entries are simply
+    // regenerated on next use.
+    private const int MaxDiskCacheFiles = 400;
+    private const int DiskCacheMaxAgeDays = 30;
+
+    private void PruneDiskCache()
+    {
+        try
+        {
+            var survivors = new List<(string Path, DateTime Written)>();
+            foreach (var file in Directory.GetFiles(_cacheDirectory, "*.png"))
+            {
+                try
+                {
+                    var written = File.GetLastWriteTimeUtc(file);
+                    if (written < DateTime.UtcNow.AddDays(-DiskCacheMaxAgeDays))
+                    {
+                        try { File.Delete(file); }
+                        catch (Exception ex) { Logger.Debug($"Icon cache prune failed for {file}: {ex.Message}"); }
+                    }
+                    else survivors.Add((file, written));
+                }
+                catch { /* ignore */ }
+            }
+
+            if (survivors.Count > MaxDiskCacheFiles)
+            {
+                survivors.Sort((a, b) => a.Written.CompareTo(b.Written)); // oldest first
+                int excess = survivors.Count - MaxDiskCacheFiles;
+                for (int i = 0; i < excess; i++)
+                {
+                    try { File.Delete(survivors[i].Path); }
+                    catch { /* ignore */ }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Debug($"Icon cache prune failed: {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -285,6 +331,26 @@ public class IconService : IDisposable
         if (!path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
             return path;
 
+        // The running-app scan resolves the same .lnk targets on every cycle
+        // and COM resolution is not free: cache the resolved targets. The
+        // cache is cleared wholesale when it reaches the limit, and per item
+        // on icon invalidation (see InvalidateItem).
+        if (_shortcutTargetCache.TryGetValue(path, out string? cached))
+            return cached;
+
+        string resolved = ResolveShortcutTargetUncached(path, depth);
+        if (_shortcutTargetCache.Count >= ShortcutCacheLimit)
+            _shortcutTargetCache.Clear();
+        _shortcutTargetCache[path] = resolved;
+        return resolved;
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string>
+        _shortcutTargetCache = new(StringComparer.OrdinalIgnoreCase);
+    private const int ShortcutCacheLimit = 512;
+
+    private static string ResolveShortcutTargetUncached(string path, int depth)
+    {
         try
         {
             Type? linkType = Type.GetTypeFromCLSID(NativeMethods.CLSID_ShellLink);
@@ -475,6 +541,11 @@ public class IconService : IDisposable
 
     public void InvalidateItem(DockItem item)
     {
+        // A re-pointed .lnk must resolve afresh after invalidation. The scan
+        // caches under the expanded target path (see RunningAppService.Matches).
+        if (!string.IsNullOrEmpty(item.Target))
+            _shortcutTargetCache.TryRemove(AppLauncher.ExpandPath(item.Target), out _);
+
         if (_itemCacheKeys.TryGetValue(item.Id, out var keys))
         {
             foreach (var key in keys.Keys.ToList())
@@ -501,6 +572,7 @@ public class IconService : IDisposable
     {
         ClearMemoryCache();
         _itemCacheKeys.Clear();
+        _shortcutTargetCache.Clear();
         try
         {
             foreach (var file in Directory.GetFiles(_cacheDirectory, "*.png"))

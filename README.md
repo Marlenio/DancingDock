@@ -7,7 +7,7 @@ A native Windows dockbar (dock / launcher bar) with glass 3D theming and Gaussia
 icon magnification, inspired by the classic desktop dock concept. Written in C#
 with WPF and raw Win32/Shell/DWM interop — no Electron, no web technologies.
 
-**Version:** 0.5.0.0 · **License:** Apache 2.0 · **Platform:** Windows 10/11 (x64, arm64)
+**Version:** 0.5.1.0 · **License:** Apache 2.0 · **Platform:** Windows 10/11 (x64, arm64)
 
 ## Features
 
@@ -49,11 +49,13 @@ with WPF and raw Win32/Shell/DWM interop — no Electron, no web technologies.
   create items; applications, widgets and separators share one reorderable
   collection, so any element can be dragged between any two others.
 - **Context menus & properties** — every element has a right-click menu and a
-  properties window (apps/links and widgets), with a full ARGB colour picker,
-  custom icons and associated applications for widgets.
-- **Running-app detection** — dock items show a running indicator and window count,
-  matched by executable path and AppUserModelID (via the Shell property store).
-  Clicking a running app activates its window instead of launching a second copy.
+  properties window (apps/links and widgets), with custom icons, a per-widget
+  accent-colour palette, and hex colour entry for the tooltip colours
+  (`#RGB`, `#RRGGBB` or `#AARRGGBB`, with a live swatch preview).
+- **Running-app detection** — dock items show a running indicator; the hover tooltip
+  reports the window count and titles. Matching covers minimized windows too and works
+  by executable path and AppUserModelID (via the Shell property store).
+  Clicking a running app activates (restoring it if minimized) instead of launching a second copy.
 - **Auto-hide** — the dock hides itself and reappears when the cursor approaches
   the screen edge, with configurable activation zone and show/hide delays.
   A low-level mouse hook keeps it responsive even while the dock is hidden.

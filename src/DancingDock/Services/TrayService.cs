@@ -50,6 +50,9 @@ public class TrayService : IDisposable
     /// </summary>
     public Func<bool>? TooltipsEnabledProvider { get; set; }
 
+    /// <summary>Reports the current dock lock state so the menu can show its check mark.</summary>
+    public Func<bool>? LockedEnabledProvider { get; set; }
+
     public void Install()
     {
         _window = new TrayWindow(this);
@@ -201,10 +204,17 @@ public class TrayService : IDisposable
         void Add(string key, Action action, bool isChecked = false)
         {
             var mi = new MenuItem { Header = loc.Get(key) };
-            if (isChecked || key == "Tray_Tooltips")
+            // Toggle items carry a check mark reflecting their live state so the
+            // user can see what is on without triggering the command.
+            if (isChecked || key == "Tray_Tooltips" || key == "Tray_Lock")
             {
                 mi.IsCheckable = true;
-                mi.IsChecked = key == "Tray_Tooltips" && TooltipsEnabledProvider?.Invoke() == true;
+                mi.IsChecked = key switch
+                {
+                    "Tray_Tooltips" => TooltipsEnabledProvider?.Invoke() == true,
+                    "Tray_Lock" => LockedEnabledProvider?.Invoke() == true,
+                    _ => isChecked
+                };
             }
             mi.Click += (_, _) => action();
             menu.Items.Add(mi);

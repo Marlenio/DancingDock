@@ -40,6 +40,22 @@ public class DockLayoutCalculatorTests
     }
 
     [Fact]
+    public void Bottom_NegativeDistance_IsClampedToWorkAreaEdge()
+    {
+        // Regression (DD-02): the Settings slider used to offer negative
+        // distances that silently behaved like 0. The calculator keeps the
+        // dock inside the work area for any negative input.
+        var (xNeg, yNeg, _, _) = DockLayoutCalculator.ComputeDockRect(
+            800, 64, DockEdge.Bottom, DockAlignment.Center, -10, 0, Monitor(0, 0, 1920, 1080));
+        var (_, yZero, _, _) = DockLayoutCalculator.ComputeDockRect(
+            800, 64, DockEdge.Bottom, DockAlignment.Center, 0, 0, Monitor(0, 0, 1920, 1080));
+
+        Assert.Equal(yZero, yNeg);
+        Assert.Equal(1080 - 64, yNeg);
+        Assert.Equal(560, xNeg);
+    }
+
+    [Fact]
     public void Top_Edge()
     {
         var (x, y, w, h) = DockLayoutCalculator.ComputeDockRect(

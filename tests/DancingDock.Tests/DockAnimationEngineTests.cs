@@ -58,6 +58,37 @@ public class DockAnimationEngineTests
         AssertCoherentWithinAxis(engine, baseSizes, axisLength);
     }
 
+    [Fact]
+    public void Update_SingleElement_HonorsDisplacementBudget()
+    {
+        // Regression (DD-03): with a single element the gap-compression stage
+        // is impossible, but the scale-reduction stage must still apply, so
+        // the lateral expansion stays inside the budget.
+        var engine = new DockAnimationEngine
+        {
+            MaxScale = 2,
+            Radius = 1000,
+            TrackTau = 0,
+            ActivateTau = 0,
+            DisplacementBudget = 0.35,
+            AnchorWin = 50,
+            AnchorCentered = true
+        };
+        engine.Configure(1);
+
+        double[] restCenters = { 50 };
+        double[] baseSizes = { 64 };
+
+        engine.Update(0.016, 50, active: true, restCenters, baseSizes, spacing: 0, axisLength: 400);
+
+        // Unconstrained the element would double (excess 64). The budget allows
+        // 0.35 * 64 = 22.4 of excess, so the published (rendered) scale must be
+        // capped at 1.35 and the layout width at 86.4.
+        Assert.True(engine.Scales[0] > 1.0, "magnification must still apply");
+        Assert.Equal(1.35, engine.Scales[0], 6);
+        Assert.Equal(86.4, engine.TotalWidth, 6);
+    }
+
     private static void AssertCoherentWithinAxis(
         DockAnimationEngine engine, double[] baseSizes, double axisLength)
     {

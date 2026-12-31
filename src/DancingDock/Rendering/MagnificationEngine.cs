@@ -5,7 +5,8 @@ public enum MagnificationCurve
 {
     /// <summary>0.5 * (1 + cos(pi * d / r)): soft, compact support.</summary>
     RaisedCosine,
-    /// <summary>exp(-4 * (d/r)^2): smooth tail, reaches ~0 at the radius.</summary>
+    /// <summary>exp(-4 * (d/r)^2) normalized to reach exactly 0 at the radius:
+    /// smooth tail, continuous at the edge of the influence.</summary>
     Gaussian,
     /// <summary>1 - t^2 * (3 - 2t) with t = d/r: smoothstep falloff.</summary>
     Smoothstep
@@ -36,11 +37,18 @@ public static class MagnificationEngine
         double t = distance / radius;
         return curve switch
         {
-            MagnificationCurve.Gaussian => Math.Exp(-4.0 * t * t),
+            // Raw exp(-4 t^2) is truncated at the radius while still at
+            // exp(-4) ≈ 0.0183, producing a small visible step there.
+            // Subtracting the floor and renormalizing keeps the peak at 1 and
+            // makes the curve continuous at the edge of the support.
+            MagnificationCurve.Gaussian => (Math.Exp(-4.0 * t * t) - GaussianFloor) / (1.0 - GaussianFloor),
             MagnificationCurve.Smoothstep => 1.0 - t * t * (3.0 - 2.0 * t),
             _ => 0.5 * (1.0 + Math.Cos(Math.PI * t)),
         };
     }
+
+    /// <summary>Value of the raw Gaussian exp(-4 t^2) at t = 1 (the radius).</summary>
+    private const double GaussianFloor = 0.018315638888734180; // Math.Exp(-4.0)
 
     /// <summary>
     /// Scale factor for an element at the given distance from the influence
@@ -108,75 +116,5 @@ public static class MagnificationEngine
             x += w + spacing;
         }
         totalWidth = x - spacing;
-    }
-
-    /// <summary>
-    /// Maps a logical (rest-layout) row coordinate to the visual row
-    /// coordinate. The mapping is piecewise linear and monotonic: inside an
-    /// element the logical span is stretched by its scale factor, gaps keep
-    /// their width. Order of elements is preserved.
-    /// </summary>
-    public static double LogicalToVisual(
-        double logicalX,
-        double[] restCenters, double[] baseSizes, double spacing, double[] scales)
-    {
-        int n = baseSizes.Length;
-        if (n == 0) return logicalX;
-
-        double rl = 0;   // logical cursor
-        double vl = 0;   // visual cursor
-        for (int i = 0; i < n; i++)
-        {
-            double b = baseSizes[i];
-            double s = scales[i];
-            if (logicalX <= rl + b)
-                return vl + (logicalX - rl) * s;
-            rl += b;
-            vl += b * s;
-            if (i < n - 1)
-            {
-                if (logicalX <= rl + spacing)
-                    return vl + (logicalX - rl); // gap: identity
-                rl += spacing;
-                vl += spacing;
-            }
-        }
-        return vl + (logicalX - rl);
-    }
-
-    /// <summary>
-    /// Inverse of <see cref="LogicalToVisual"/>: recovers the logical row
-    /// coordinate of a visual row coordinate. Exact and monotonic.
-    /// </summary>
-    public static double VisualToLogical(
-        double visualX,
-        double[] restCenters, double[] baseSizes, double spacing, double[] scales)
-    {
-        int n = baseSizes.Length;
-        if (n == 0) return visualX;
-
-        double rl = 0;
-        double vl = 0;
-        for (int i = 0; i < n; i++)
-        {
-            double b = baseSizes[i];
-            double s = scales[i];
-            double w = b * s;
-            if (visualX <= vl + w)
-                return rl + (visualX - vl) / s;
-            vl += w;
-            if (i < n - 1)
-            {
-                if (visualX <= vl + spacing)
-                    return rl + b + (visualX - vl);
-                vl += spacing;
-                rl += b + spacing;
-            }
-            else
-            {
-                rl += b;
-            }
-        }
-        return rl + (visualX - vl);
     }
 }

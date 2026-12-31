@@ -397,7 +397,12 @@ public class IconVisual : Grid, IDockAnimatable
         UpdateVisualStructure(icon);
     }
 
-    public void SetRunning(bool running, int windowCount)
+    /// <summary>
+    /// Shows or hides the running dot. The window count is not drawn on the
+    /// icon (the dot participates in the pedestal counter-transform and the
+    /// scale-origin math); it is reported in the hover tooltip instead.
+    /// </summary>
+    public void SetRunning(bool running)
     {
         _indicator.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
     }
