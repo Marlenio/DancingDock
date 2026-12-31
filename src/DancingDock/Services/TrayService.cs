@@ -66,7 +66,8 @@ public class TrayService : IDisposable
         };
 
         _added = NativeMethods.Shell_NotifyIcon(NativeMethods.NIM_ADD, ref _nid);
-        if (!_added) Logger.Warn("Shell_NotifyIcon NIM_ADD failed.");
+        if (!_added)
+            Logger.Warn($"Shell_NotifyIcon NIM_ADD failed (Win32 error {Marshal.GetLastWin32Error()}).");
     }
 
     /// <summary>
@@ -80,6 +81,7 @@ public class TrayService : IDisposable
         if (_nid.hWnd == IntPtr.Zero) return;
         _added = NativeMethods.Shell_NotifyIcon(NativeMethods.NIM_ADD, ref _nid);
         if (_added) Logger.Info("Tray icon re-registered after TaskbarCreated.");
+        else Logger.Warn($"Shell_NotifyIcon NIM_ADD after TaskbarCreated failed (Win32 error {Marshal.GetLastWin32Error()}).");
     }
 
     public void UpdateTooltip(string tip)
@@ -87,7 +89,8 @@ public class TrayService : IDisposable
         if (!_added || _nid.hWnd == IntPtr.Zero) return;
         _nid.uFlags |= NativeMethods.NIF_TIP;
         _nid.szTip = tip.Length > 127 ? tip[..127] : tip;
-        NativeMethods.Shell_NotifyIcon(NativeMethods.NIM_MODIFY, ref _nid);
+        if (!NativeMethods.Shell_NotifyIcon(NativeMethods.NIM_MODIFY, ref _nid))
+            Logger.Warn($"Shell_NotifyIcon NIM_MODIFY failed (Win32 error {Marshal.GetLastWin32Error()}).");
     }
 
     private static IntPtr CreateTrayIcon()
@@ -226,7 +229,8 @@ public class TrayService : IDisposable
     {
         if (_added)
         {
-            NativeMethods.Shell_NotifyIcon(NativeMethods.NIM_DELETE, ref _nid);
+            if (!NativeMethods.Shell_NotifyIcon(NativeMethods.NIM_DELETE, ref _nid))
+                Logger.Warn($"Shell_NotifyIcon NIM_DELETE failed (Win32 error {Marshal.GetLastWin32Error()}).");
             _added = false;
         }
         if (_iconHandle != IntPtr.Zero)
@@ -269,8 +273,9 @@ public class TrayService : IDisposable
             };
             _source = new HwndSource(parameters);
             // Park the window off-screen so it is never visible.
-            NativeMethods.SetWindowPos(_source.Handle, IntPtr.Zero, -32000, -32000, 0, 0,
-                NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+            if (!NativeMethods.SetWindowPos(_source.Handle, IntPtr.Zero, -32000, -32000, 0, 0,
+                NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE))
+                Logger.Warn($"SetWindowPos failed for the tray message window (Win32 error {Marshal.GetLastWin32Error()}).");
             _source.AddHook(Hook);
         }
 

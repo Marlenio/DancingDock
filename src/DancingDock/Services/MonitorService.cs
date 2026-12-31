@@ -31,15 +31,18 @@ public class MonitorService : IDisposable
         var monitors = new List<MonitorInfo>();
 
         // lprcClip = NULL => enumerate all monitors (whole screen).
-        NativeMethods.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMonitor, IntPtr hdc, ref NativeMethods.RECT lprc, IntPtr lParam) =>
+        bool enumerated = NativeMethods.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMonitor, IntPtr hdc, ref NativeMethods.RECT lprc, IntPtr lParam) =>
         {
             var mi = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
             if (NativeMethods.GetMonitorInfo(hMonitor, ref mi))
             {
-                NativeMethods.GetDpiForMonitor(hMonitor, NativeMethods.MDT_EFFECTIVE_DPI, out uint dpiX, out _);
+                uint dpiX = 96;
+                int dpiHr = NativeMethods.GetDpiForMonitor(hMonitor, NativeMethods.MDT_EFFECTIVE_DPI, out dpiX, out _);
                 // A failed DPI query leaves dpiX = 0, which would make the monitor
                 // Scale 0 and turn every DIP conversion into Infinity.
-                if (dpiX == 0) dpiX = 96;
+                if (dpiHr != 0)
+                    Logger.Warn($"GetDpiForMonitor failed for monitor {hMonitor} (HRESULT 0x{dpiHr:X8}); using 96 DPI.");
+                if (dpiHr != 0 || dpiX == 0) dpiX = 96;
                 bool isPrimary = (mi.dwFlags & 1) != 0; // MONITORINFOF_PRIMARY
 
                 // Stable identity: bounds signature. If the display layout
@@ -50,6 +53,8 @@ public class MonitorService : IDisposable
             }
             return true;
         }, IntPtr.Zero);
+        if (!enumerated)
+            Logger.Warn($"EnumDisplayMonitors failed (Win32 error {Marshal.GetLastWin32Error()}).");
 
         return monitors;
     }
@@ -104,8 +109,9 @@ public class MonitorService : IDisposable
             };
             _source = new HwndSource(parameters);
             // Park the window off-screen so it is never visible.
-            NativeMethods.SetWindowPos(_source.Handle, IntPtr.Zero, -32000, -32000, 0, 0,
-                NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+            if (!NativeMethods.SetWindowPos(_source.Handle, IntPtr.Zero, -32000, -32000, 0, 0,
+                NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE))
+                Logger.Warn($"SetWindowPos failed for the monitor message window (Win32 error {Marshal.GetLastWin32Error()}).");
             _source.AddHook(Hook);
         }
 

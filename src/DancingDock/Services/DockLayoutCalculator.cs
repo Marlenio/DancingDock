@@ -9,6 +9,14 @@ namespace DancingDock.Services;
 /// </summary>
 public static class DockLayoutCalculator
 {
+    /// <summary>Extent along the dock axis: width for top/bottom, height for left/right.</summary>
+    public static double AxisExtent(double width, double height, DockEdge edge)
+        => edge == DockEdge.Top || edge == DockEdge.Bottom ? width : height;
+
+    /// <summary>Extent perpendicular to the dock axis.</summary>
+    public static double CrossExtent(double width, double height, DockEdge edge)
+        => edge == DockEdge.Top || edge == DockEdge.Bottom ? height : width;
+
     /// <summary>
     /// Computes the dock window rectangle for the given edge/alignment/distance
     /// inside the given area. Callers pass the monitor work area so the dock
@@ -20,59 +28,69 @@ public static class DockLayoutCalculator
         int distance, int offset,
         NativeMethods.RECT area)
     {
-        int mw = area.Width;
-        int mh = area.Height;
+        // Use 64-bit intermediates so extreme offsets/distances cannot overflow.
+        // A malformed RECT with inverted edges is treated as an empty area.
+        long mw = Math.Max(0L, (long)area.Right - area.Left);
+        long mh = Math.Max(0L, (long)area.Bottom - area.Top);
+        long areaLeft = area.Left;
+        long areaTop = area.Top;
+        long areaRight = areaLeft + mw;
+        long areaBottom = areaTop + mh;
 
         bool horizontal = edge == DockEdge.Top || edge == DockEdge.Bottom;
-        int cross = horizontal ? dockWidth : dockHeight;   // length along the edge
-        int thick = horizontal ? dockHeight : dockWidth;   // thickness perpendicular
+        long axisLength = horizontal ? mw : mh;
+        long crossLength = horizontal ? mh : mw;
+        // The inputs are integers, so the orientation helpers preserve them exactly.
+        long cross = Math.Clamp((long)AxisExtent(dockWidth, dockHeight, edge), 0, axisLength);
+        long thick = Math.Clamp((long)CrossExtent(dockWidth, dockHeight, edge), 0, crossLength);
 
-        // Clamp to monitor size
-        if (cross > (horizontal ? mw : mh))
-        {
-            cross = horizontal ? mw : mh;
-        }
-
-        int start;
+        long start;
         switch (alignment)
         {
             case DockAlignment.Start:
                 start = 0;
                 break;
             case DockAlignment.End:
-                start = (horizontal ? mw : mh) - cross;
+                start = axisLength - cross;
                 break;
             default:
-                start = ((horizontal ? mw : mh) - cross) / 2;
+                start = (axisLength - cross) / 2;
                 break;
         }
 
-        start += offset;
+        // Offset is relative to the aligned position, but the final rectangle
+        // must remain inside the monitor along the dock axis.
+        start = Math.Clamp(start + offset, 0, axisLength - cross);
 
-        int alongPos = start;
-        int perpPos;
+        long perpPos;
         switch (edge)
         {
             case DockEdge.Top:
-                perpPos = area.Top + distance;
+                perpPos = areaTop + distance;
                 break;
             case DockEdge.Bottom:
-                perpPos = area.Bottom - distance - thick;
+                perpPos = areaBottom - distance - thick;
                 break;
             case DockEdge.Left:
-                perpPos = area.Left + distance;
+                perpPos = areaLeft + distance;
                 break;
             default: // Right
-                perpPos = area.Right - distance - thick;
+                perpPos = areaRight - distance - thick;
                 break;
         }
 
-        int x = horizontal ? area.Left + alongPos : perpPos;
-        int y = horizontal ? perpPos : area.Top + alongPos;
-        int w = horizontal ? cross : thick;
-        int h = horizontal ? thick : cross;
+        // Clamp the cross axis as well: excessive thickness/distance must not
+        // push any part of the dock outside the work area.
+        long minPerp = horizontal ? areaTop : areaLeft;
+        long maxPerp = horizontal ? areaBottom - thick : areaRight - thick;
+        perpPos = Math.Clamp(perpPos, minPerp, maxPerp);
 
-        return (x, y, w, h);
+        long x = horizontal ? areaLeft + start : perpPos;
+        long y = horizontal ? perpPos : areaTop + start;
+        int w = (int)(horizontal ? cross : thick);
+        int h = (int)(horizontal ? thick : cross);
+
+        return ((int)x, (int)y, w, h);
     }
 
     /// <summary>

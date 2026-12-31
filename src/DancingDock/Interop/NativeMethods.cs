@@ -43,6 +43,11 @@ public static class NativeMethods
     [DllImport("user32.dll", SetLastError = true)]
     public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 
+    // Clear the thread's last-error value before APIs whose return value can
+    // legitimately be zero (for example, a previous window style of zero).
+    [DllImport("kernel32.dll")]
+    public static extern void SetLastError(uint dwErrCode);
+
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter,
         int x, int y, int cx, int cy, uint uFlags);
@@ -101,7 +106,7 @@ public static class NativeMethods
     [DllImport("user32.dll")]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", SetLastError = true)]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
 
     public const int SW_RESTORE = 9;
@@ -140,7 +145,7 @@ public static class NativeMethods
 
     public delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdc, ref RECT lprcMonitor, IntPtr lParam);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", SetLastError = true)]
     public static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
 
     public const uint MONITOR_DEFAULTTONEAREST = 2;
@@ -266,7 +271,7 @@ public static class NativeMethods
         public IntPtr hBalloonIcon;
     }
 
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern bool Shell_NotifyIcon(uint dwMessage, ref NOTIFYICONDATA lpData);
 
     // ---------- Popup menu (tray context menu) ----------
@@ -358,7 +363,7 @@ public static class NativeMethods
         [PreserveSig]
         int GetAt(uint i, out PROPERTYKEY pkey);
         [PreserveSig]
-        int GetValue(ref PROPERTYKEY pkey, out PROPVARIANT pv);
+        int GetValue(ref PROPERTYKEY pkey, IntPtr pv);
         [PreserveSig]
         int SetValue(ref PROPERTYKEY pkey, ref PROPVARIANT pv);
         [PreserveSig]
@@ -372,12 +377,25 @@ public static class NativeMethods
         public uint pid;
     }
 
-    [StructLayout(LayoutKind.Explicit)]
+    // Sequential layout lets the CLR apply the native pointer alignment:
+    // the value union starts at offset 8 on both x86 and x64, while the
+    // extra union slot gives the correct 16-byte x86 and 24-byte x64 size.
+    [StructLayout(LayoutKind.Sequential)]
     public struct PROPVARIANT
     {
-        [FieldOffset(0)] public ushort vt;
-        [FieldOffset(8)] public IntPtr pwszVal;
+        public ushort vt;
+        public ushort wReserved1;
+        public ushort wReserved2;
+        public ushort wReserved3;
+        public IntPtr pwszVal;
+        public int valueDataExt;
     }
+
+    public const ushort VT_EMPTY = 0;
+    public const ushort VT_LPWSTR = 31;
+
+    [DllImport("ole32.dll")]
+    public static extern int PropVariantClear(IntPtr pvar);
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
     public static extern void SHGetPropertyStoreForWindow(IntPtr hwnd, ref Guid riid,

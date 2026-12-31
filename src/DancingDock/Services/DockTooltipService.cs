@@ -33,10 +33,14 @@ public class DockTooltipService
         /// </summary>
         public Func<string?>? WidgetInfo { get; init; }
         /// <summary>
-        /// Returns the animated center of the hovered element in dock-window
-        /// coordinates. Called at show time so the tooltip tracks magnification.
+        /// Legacy center on the dock axis. When separate X/Y callbacks are not
+        /// supplied, the cross-axis fallback uses the anchor window center.
         /// </summary>
         public Func<double>? CenterWin { get; init; }
+        /// <summary>Animated center on the dock X axis, in window coordinates.</summary>
+        public Func<double>? CenterXWin { get; init; }
+        /// <summary>Animated center on the dock Y axis, in window coordinates.</summary>
+        public Func<double>? CenterYWin { get; init; }
         /// <summary>
         /// Returns the animated outer edge of the hovered element (the side the
         /// tooltip is shown on) in dock-window coordinates, so the tooltip sits
@@ -84,8 +88,15 @@ public class DockTooltipService
         if (!_vm.Settings.TooltipsEnabled) return;
         Hide();
 
+        var anchor = _anchor ?? throw new InvalidOperationException("Tooltip anchor is not set.");
         var tooltip = new TooltipWindow(target.Item, _vm, target.WidgetInfo?.Invoke()) { Owner = null };
-        tooltip.ShowAt(_anchor!, target.CenterWin?.Invoke() ?? 0, target.EdgeWin?.Invoke());
+        double legacyCenter = target.CenterWin?.Invoke() ?? 0;
+        bool horizontal = _vm.Settings.Edge == DockEdge.Top || _vm.Settings.Edge == DockEdge.Bottom;
+        double centerX = target.CenterXWin?.Invoke()
+            ?? (horizontal ? legacyCenter : anchor.Width / 2.0);
+        double centerY = target.CenterYWin?.Invoke()
+            ?? (horizontal ? anchor.Height / 2.0 : legacyCenter);
+        tooltip.ShowAt(anchor, centerX, centerY, target.EdgeWin?.Invoke());
         _tooltip = tooltip;
     }
 

@@ -36,6 +36,11 @@ public partial class DockWindow : Window
         public IconVisual? Icon;
         public WidgetVisual? Widget;
         public double BaseSize;
+        /// <summary>Unscaled content size and full axis extent, retained for fit-to-screen.</summary>
+        public double NaturalSize;
+        public double NaturalAxisExtent;
+        public double FixedAxisExtent;
+        public bool IsScaled = true;
         public bool IsSeparator;
         /// <summary>Engine magnification scale for this slot; the reset baseline for effect animations.</summary>
         public double EngineScale = 1.0;
@@ -56,23 +61,25 @@ public partial class DockWindow : Window
     private bool _pointerActive;
     private double _pointerWin;          // pointer along the dock axis, window coords
     private bool _renderHooked;
-    private DateTime _lastFrame = DateTime.UtcNow;
+    private readonly System.Diagnostics.Stopwatch _renderClock = System.Diagnostics.Stopwatch.StartNew();
+    private double _lastFrameSeconds;
     private double _restOrigin;
     private double _restTotal;
     private double _maxTotal;
     private double _axisLength;   // window length along the dock axis (DIP)
     private double _iconScale = 1.0;   // auto fit-to-screen icon shrink factor
+    private double _effectiveSpacing;  // spacing after fit-to-screen reduction (DIP)
     private double _thickness;    // window thickness perpendicular (DIP)
     private double _maxBand;      // widest element band (pedestal/widget area) across the dock (DIP)
     private double _reflectionReserve; // mirror space below the widest band, kept inside the window (DIP)
     private bool _finalLayoutApplied;
-    private DateTime _lastDiagUpdate = DateTime.MinValue;
+    private double _lastDiagUpdateSeconds = double.NegativeInfinity;
 
     // Diagnostics: distinguish rendering-callback rate, algorithm update rate and
     // measurable FPS (callbacks per second over a 1s window), plus geometry stats.
     private int _diagFrames;
     private int _diagUpdates;
-    private DateTime _diagWindowStart = DateTime.UtcNow;
+    private double _diagWindowStartSeconds;
     private double _measuredFps;
     private double _updateHz;
     private double _endError;
@@ -82,7 +89,7 @@ public partial class DockWindow : Window
     {
         public DockSlot Slot = null!;
         public HoverEffect Kind;
-        public DateTime Start;
+        public double StartSeconds;
         public double DurationMs;
         /// <summary>
         /// Amplitude multiplier (Settings ▸ Animations ▸ launch effect size).
@@ -98,8 +105,8 @@ public partial class DockWindow : Window
     // fullscreen timer must not resurrect it in that state (the bar kept
     // reappearing on its own right after being hidden).
     private bool _userHidden;
-    private DateTime _pendingShowAt;
-    private DateTime _pendingHideAt;
+    private double _pendingShowAt = -1;
+    private double _pendingHideAt = -1;
     private bool _menuOpen;
 
     // Timers
@@ -114,6 +121,7 @@ public partial class DockWindow : Window
     private int _insertionIndex = -1;
 
     private bool _loaded;
+    private SettingsWindow? _settingsWindow;
 
     public DockWindow(MainViewModel vm)
     {
@@ -277,7 +285,7 @@ public partial class DockWindow : Window
         _vm.RunningStateChanged += UpdateIndicators;
         _vm.SettingsChanged += OnSettingsChanged;
         _vm.MagnificationPreviewChanged += OnMagnificationPreview;
-        _vm.ExitRequested += () => Dispatcher.BeginInvoke(() => Close());
+        _vm.ExitRequested += OnExitRequested;
         _vm.ShowHideRequested += ToggleShowHide;
         _vm.ShowSettingsRequested += OpenSettings;
         _vm.AboutRequested += ShowAbout;
@@ -324,14 +332,32 @@ public partial class DockWindow : Window
         }
     }
 
+    private void OnExitRequested() => Dispatcher.BeginInvoke(() => Close());
+
     private void OnClosing(object? sender, CancelEventArgs e)
     {
-        _vm.Save();
+        try
+        {
+            _vm.Save();
+        }
+        catch
+        {
+            // Save reports the error; keep the old instance alive rather than
+            // closing after a failed persistence operation.
+            e.Cancel = true;
+            return;
+        }
+
         _vm.ItemsChanged -= OnItemsChanged;
         _vm.ThemeChanged -= OnThemeChanged;
         _vm.RunningStateChanged -= UpdateIndicators;
         _vm.SettingsChanged -= OnSettingsChanged;
         _vm.MagnificationPreviewChanged -= OnMagnificationPreview;
+        _vm.ExitRequested -= OnExitRequested;
+        _vm.ShowHideRequested -= ToggleShowHide;
+        _vm.ShowSettingsRequested -= OpenSettings;
+        _vm.AboutRequested -= ShowAbout;
+        _vm.TrayService.ContextMenuRequested -= ShowTrayMenu;
         if (_cursorHooked)
         {
             _vm.MouseService.CursorMoved -= OnGlobalCursorMoved;
@@ -351,8 +377,13 @@ public partial class DockWindow : Window
         _dragging = false;
         _overlapTimer?.Stop();
         _fullscreenTimer?.Stop();
+        _liftWatch?.Stop();
         _tooltipService?.Hide();
+        _tooltipService = null;
         foreach (var slot in _slots) slot.Widget?.StopTimer();
+        _slots.Clear();
+        _effects.Clear();
+        if (Application.Current is App app) app.ShutdownFromDock();
     }
 
     // ------------------------------------------------------------------
@@ -424,7 +455,7 @@ public partial class DockWindow : Window
                     : new Grid { Width = sepTotal, Height = 10 };
                 sepGrid.Children.Add(line);
 
-                slot = new DockSlot { Item = item, Element = sepGrid, BaseSize = 10, IsSeparator = true };
+                slot = new DockSlot { Item = item, Element = sepGrid, BaseSize = 10, NaturalSize = 10, IsScaled = false, IsSeparator = true };
 
                 // Separators join the unified drag/reorder machinery and get a
                 // context menu so they can be moved and removed like any other item.
@@ -446,7 +477,7 @@ public partial class DockWindow : Window
                 // reaches below the band plus the label row.
                 double labelHeight = theme.LabelsVisible ? theme.LabelFontSize + 6 : 0;
 
-                var widget = WidgetFactory.Create(item.WidgetKind, item, widgetSize);
+                var widget = WidgetFactory.Create(item.WidgetKind, item, widgetSize, _vm.IconService);
                 if (widget == null) continue;
                 widget.ApplyTheme(theme);
                 // Per-widget update interval override (spec §12.3): when the item carries
@@ -462,7 +493,7 @@ public partial class DockWindow : Window
                 widget.MouseMove += OnIconMouseMove;
                 widget.MouseLeftButtonUp += OnIconMouseUp;
                 widget.Height = widgetSize + Math.Max(0, widget.GetReflectionExtentBelowBand()) + labelHeight;
-                slot = new DockSlot { Item = item, Element = widget, Widget = widget, BaseSize = widgetSize };
+                slot = new DockSlot { Item = item, Element = widget, Widget = widget, BaseSize = widgetSize, NaturalSize = _vm.Settings.IconSize, IsScaled = true };
             }
             else
             {
@@ -480,11 +511,13 @@ public partial class DockWindow : Window
                 visual.MouseMove += OnIconMouseMove;
                 visual.MouseLeftButtonUp += OnIconMouseUp;
 
-                slot = new DockSlot { Item = item, Element = visual, Icon = visual, BaseSize = size };
+                slot = new DockSlot { Item = item, Element = visual, Icon = visual, BaseSize = size, NaturalSize = item.CustomSize ?? _vm.Settings.IconSize, IsScaled = item.CustomSize == null };
 
                 // Async icon refresh (cache may be cold).
                 LoadIconAsync(item, visual, size);
             }
+
+            SetNaturalMetrics(slot, theme);
 
             // Hover effect (Settings ▸ Animazioni): fires once as the pointer enters,
             // on icons and widgets alike.
@@ -557,6 +590,57 @@ public partial class DockWindow : Window
         catch { /* keep shell-less visual */ }
     }
 
+    /// <summary>Full rest extent along the current dock axis (DIP).</summary>
+    private double AxisExtent(DockSlot slot)
+    {
+        double extent = slot.Icon != null
+            ? slot.Icon.GetAxisExtent(_isHorizontal)
+            : slot.Widget != null
+                ? slot.Widget.GetAxisExtent(_isHorizontal)
+                : _isHorizontal ? slot.BaseSize : CrossExtent(slot.Element);
+        if (!double.IsFinite(extent) || extent <= 0) extent = slot.BaseSize;
+        return Math.Max(0, extent);
+    }
+
+    /// <summary>
+    /// Keeps the unscaled geometry of each slot. Custom sizes and separators are
+    /// fixed during fit-to-screen; for vertical docks the full IconVisual.Height
+    /// (including reflection and label rows) is the axis extent.
+    /// </summary>
+    private void SetNaturalMetrics(DockSlot slot, DockTheme theme)
+    {
+        if (slot.IsSeparator)
+        {
+            slot.NaturalAxisExtent = 10;
+            slot.FixedAxisExtent = 10;
+            return;
+        }
+
+        if (_isHorizontal)
+        {
+            slot.NaturalAxisExtent = slot.NaturalSize;
+            slot.FixedAxisExtent = slot.IsScaled ? 0 : slot.NaturalSize;
+            return;
+        }
+
+        double fixedExtent = (theme.LabelsVisible ? theme.LabelFontSize + 6 : 0)
+            + (theme.ReflectionEnabled ? Math.Max(0, theme.ReflectionGap) : 0);
+        if (!slot.IsScaled)
+        {
+            slot.NaturalAxisExtent = Math.Max(slot.BaseSize, AxisExtent(slot));
+            slot.FixedAxisExtent = slot.NaturalAxisExtent;
+            return;
+        }
+
+        double fullExtent = Math.Max(slot.BaseSize, AxisExtent(slot));
+        double extra = Math.Max(0, fullExtent - slot.BaseSize);
+        double scalableExtra = Math.Max(0, extra - fixedExtent);
+        double scale = slot.NaturalSize > 0 ? slot.BaseSize / slot.NaturalSize : 1.0;
+        if (!double.IsFinite(scale) || scale <= 0) scale = 1.0;
+        slot.NaturalAxisExtent = slot.NaturalSize + scalableExtra / scale + fixedExtent;
+        slot.FixedAxisExtent = fixedExtent;
+    }
+
     private void ComputeLayoutMetrics()
     {
         // Band inputs (_maxBand, _thickness, reflection reserve, cross centre) are
@@ -564,15 +648,19 @@ public partial class DockWindow : Window
         InvalidateBandCache();
         _isHorizontal = _vm.Settings.Edge == DockEdge.Top || _vm.Settings.Edge == DockEdge.Bottom;
 
-        double spacing = _vm.Settings.IconSpacing;
-        double maxScale = _vm.Settings.MagnificationEnabled ? _vm.Settings.MagnificationMaxScale : 1.0;
+        double spacing = Math.Max(0, _vm.Settings.IconSpacing);
+        double maxScale = _vm.Settings.MagnificationEnabled
+            ? Math.Max(1.0, _vm.Settings.MagnificationMaxScale) : 1.0;
 
         _restTotal = 0;
         _maxTotal = 0;
+        double contentNoSpacing = 0;
         foreach (var slot in _slots)
         {
-            _restTotal += slot.BaseSize;
-            _maxTotal += slot.BaseSize * maxScale;
+            double extent = AxisExtent(slot);
+            contentNoSpacing += extent;
+            _restTotal += extent;
+            _maxTotal += extent * maxScale;
         }
         if (_slots.Count > 0)
         {
@@ -589,37 +677,38 @@ public partial class DockWindow : Window
 
         double availAxis = GetAvailableAxisLength();
 
-        // Fit-to-screen: the dock must fit the available work area along its axis so it
-        // can be centred with every item visible. Shrink the spacing first (based on the
-        // REST length), then, if still too long, the icon size.
+        // Fit-to-screen: shrink spacing first, then scale only the slots whose
+        // natural size is actually scalable. Custom sizes and separators stay fixed.
         double restLen = _restTotal + 2 * margin;
         if (_slots.Count > 1 && restLen > availAxis)
         {
-            double contentNoSpacing = 0;
-            foreach (var s in _slots) contentNoSpacing += s.BaseSize;
             double needed = (availAxis - 2 * margin - contentNoSpacing) / (_slots.Count - 1);
             if (needed < spacing)
             {
                 spacing = Math.Max(0, needed);
                 _restTotal = contentNoSpacing + spacing * (_slots.Count - 1);
-                _maxTotal = _restTotal;
+                _maxTotal = 0;
+                foreach (var s in _slots) _maxTotal += AxisExtent(s) * maxScale;
+                _maxTotal += spacing * (_slots.Count - 1);
                 restLen = _restTotal + 2 * margin;
             }
         }
+        _effectiveSpacing = spacing;
 
-        // Fit-to-screen icon scale is recomputed from scratch on every pass:
-        // BaseSize already embeds the current _iconScale, so dividing it back
-        // out recovers the natural content length. The dock therefore grows
-        // back to full icon size when items are removed (or the screen grows)
-        // instead of staying permanently shrunk. The 0.01 dead-band keeps the
-        // rebuild from oscillating.
+        // NaturalAxisExtent/FixedAxisExtent retain the unscaled size of every
+        // slot. This avoids dividing custom sizes and separators by _iconScale.
         if (_slots.Count > 0)
         {
-            double contentNoSpacing = 0;
-            foreach (var s in _slots) contentNoSpacing += s.BaseSize;
-            double natural = _iconScale > 0.01 ? contentNoSpacing / _iconScale : contentNoSpacing;
+            double natural = 0, fixedContent = 0;
+            foreach (var s in _slots)
+            {
+                natural += s.NaturalAxisExtent;
+                fixedContent += s.FixedAxisExtent;
+            }
+            double scalable = Math.Max(0, natural - fixedContent);
             double availContent = availAxis - 2 * margin - spacing * (_slots.Count - 1);
-            double scale = natural > 0 ? availContent / natural : 1.0;
+            double scale = scalable > 0 ? (availContent - fixedContent) / scalable : 1.0;
+            if (!double.IsFinite(scale)) scale = 1.0;
             scale = Math.Clamp(scale, 0.4, 1.0);
             if (Math.Abs(scale - _iconScale) > 0.01)
             {
@@ -634,7 +723,7 @@ public partial class DockWindow : Window
         _axisLength = Math.Min(Math.Max(_maxTotal, _restTotal) + 2 * margin, availAxis);
         // An empty dock would otherwise collapse to a thin, invisible sliver; keep a
         // minimum footprint so the discoverability hint (and drop target) stays visible.
-        if (_slots.Count == 0) _axisLength = Math.Max(_axisLength, 320);
+        if (_slots.Count == 0) _axisLength = Math.Min(availAxis, Math.Max(_axisLength, 320));
 
         _thickness = maxIcon + 2 * margin + _vm.Settings.LiftAmount + reflectionSpace + labelSpace;
 
@@ -680,8 +769,8 @@ public partial class DockWindow : Window
         _restCentersWin = new double[_slots.Count];
         for (int i = 0; i < _slots.Count; i++)
         {
-            _baseSizes[i] = _slots[i].BaseSize;
-            _restCentersWin[i] = _restOrigin + GetRestCenterRow(i, spacing);
+            _baseSizes[i] = AxisExtent(_slots[i]);
+            _restCentersWin[i] = _restOrigin + GetRestCenterRow(i, _effectiveSpacing);
         }
 
         if (_isHorizontal)
@@ -829,8 +918,8 @@ public partial class DockWindow : Window
     private double GetRestCenterRow(int i, double spacing)
     {
         double pos = 0;
-        for (int k = 0; k < i; k++) pos += _slots[k].BaseSize + spacing;
-        return pos + _slots[i].BaseSize / 2.0;
+        for (int k = 0; k < i; k++) pos += AxisExtent(_slots[k]) + spacing;
+        return pos + AxisExtent(_slots[i]) / 2.0;
     }
 
     /// <summary>Shows a discoverability hint while the dock has no items.</summary>
@@ -843,7 +932,7 @@ public partial class DockWindow : Window
     /// <summary>Places every slot at its rest position (no magnification).</summary>
     private void ApplyRestLayout()
     {
-        double spacing = _vm.Settings.IconSpacing;
+        double spacing = _effectiveSpacing;
         double pos = _restOrigin;
 
         for (int i = 0; i < _slots.Count; i++)
@@ -859,7 +948,7 @@ public partial class DockWindow : Window
                 Canvas.SetTop(slot.Element, pos);
                 Canvas.SetLeft(slot.Element, CrossAxisOffset(slot));
             }
-            pos += slot.BaseSize + spacing;
+            pos += AxisExtent(slot) + spacing;
         }
 
         // The owned (alpha-1) area follows the layout: best effort here, refined by
@@ -1025,10 +1114,17 @@ public partial class DockWindow : Window
         try
         {
             var monitor = _vm.MonitorService.ResolveMonitor(_vm.Settings.MonitorName);
+            var wa = monitor.WorkArea;
             double scale = monitor.Scale;
+            if (!double.IsFinite(scale) || scale <= 0) scale = GetDpi() / 96.0;
 
-            int pxLength = (int)Math.Ceiling(_axisLength * scale);
-            int pxThick = (int)Math.Ceiling(_thickness * scale);
+            int pxLength = Math.Max(1, (int)Math.Ceiling(_axisLength * scale));
+            int pxThick = Math.Max(1, (int)Math.Ceiling(_thickness * scale));
+            int maxThick = _isHorizontal ? wa.Height : wa.Width;
+            pxThick = Math.Clamp(pxThick, 1, Math.Max(1, maxThick));
+            int distance = Math.Clamp(_vm.Settings.EdgeDistance,
+                AppSettings.EdgeDistanceMin, AppSettings.EdgeDistanceMax);
+            int offset = Math.Clamp(_vm.Settings.Offset, -4000, 4000);
 
             // ComputeDockRect expects (dockWidth, dockHeight) in window terms. For a
             // horizontal dock the width is the axis length; for a vertical dock the
@@ -1041,7 +1137,7 @@ public partial class DockWindow : Window
             var (x, y, w, h) = DockLayoutCalculator.ComputeDockRect(
                 pxWidth, pxHeight,
                 _vm.Settings.Edge, _vm.Settings.Alignment,
-                _vm.Settings.EdgeDistance, _vm.Settings.Offset,
+                distance, offset,
                 // The work area: where a taskbar is present its height/width is already
                 // subtracted, so the value 0 sits just above it (0 + taskbar size). On
                 // edges without a taskbar the work area equals the bounds, so 0 is flush.
@@ -1066,7 +1162,7 @@ public partial class DockWindow : Window
         if (_renderHooked) return;
         _renderHooked = true;
         _finalLayoutApplied = false;
-        _lastFrame = DateTime.UtcNow;
+        _lastFrameSeconds = _renderClock.Elapsed.TotalSeconds;
         CompositionTarget.Rendering += OnRendering;
     }
 
@@ -1074,9 +1170,9 @@ public partial class DockWindow : Window
     {
         if (!_loaded) return;
 
-        var now = DateTime.UtcNow;
-        double dt = (now - _lastFrame).TotalSeconds;
-        _lastFrame = now;
+        double now = _renderClock.Elapsed.TotalSeconds;
+        double dt = Math.Max(0, now - _lastFrameSeconds);
+        _lastFrameSeconds = now;
         if (dt > 0.1) dt = 0.1; // clamp after suspend/resume
 
         _diagFrames++;
@@ -1088,13 +1184,13 @@ public partial class DockWindow : Window
         // smoothing, deterministic anchored layout). Returns false once settled.
         bool animating = _engine.Update(
             dt, _pointerWin, magEnabled && _pointerActive,
-            _restCentersWin, _baseSizes, settings.IconSpacing, _axisLength);
+            _restCentersWin, _baseSizes, _effectiveSpacing, _axisLength);
         if (animating) _diagUpdates++;
 
         // Residual repositioning error once the wave has fully faded out.
         if (!animating && _engine.Activation <= 0) _endError = ComputeEndError();
 
-        if (animating || !_finalLayoutApplied)
+        if (animating || !_finalLayoutApplied || _effects.Count > 0)
         {
             ApplyEngineLayout(settings);
             _finalLayoutApplied = !animating;
@@ -1141,7 +1237,7 @@ public partial class DockWindow : Window
 
             // Extent along the magnification axis: Width for horizontal docks,
             // Height for vertical docks (Height includes reflection + label rows).
-            double axisExtent = _isHorizontal ? slot.BaseSize : CrossExtent(slot.Element);
+            double axisExtent = AxisExtent(slot);
             double axisPos = center - axisExtent * (o + scale * (0.5 - o));
             if (_isHorizontal)
             {
@@ -1154,28 +1250,19 @@ public partial class DockWindow : Window
                 Canvas.SetLeft(slot.Element, CrossAxisOffset(slot));
             }
 
-            if (slot.Icon != null)
+            slot.EngineScale = scale;
+            var target = AnimatableOf(slot);
+            if (target != null)
             {
-                // Spec section 7: no vertical lift during normal mouse-over. The
-                // element keeps the common baseline and grows away from the edge;
-                // any bounce is a separate, optional effect (EvaluateEffects).
-                slot.EngineScale = scale;
-                slot.Icon.CurrentScale = scale;
-                slot.Icon.CurrentLift = 0;
-                // Per-frame defaults; effect animations override these below.
-                slot.Icon.CurrentGlow = 0;
-                slot.Icon.CurrentSwing = 0;
-                slot.Icon.CurrentOpacity = 1;
-                slot.Icon.CurrentLaunchGlow = 0;
-                slot.Icon.ApplyAnimationState();
-            }
-            else if (slot.Widget != null)
-            {
-                // Widgets magnify with the same engine scale as icons. The scale
-                // origin was set per edge in ApplyEdgeAnchoringToVisuals, so the
-                // widget grows away from the screen edge exactly like an app icon.
-                slot.Widget.CurrentScale = scale;
-                slot.Widget.ApplyAnimationState();
+                // Reset the common baseline for icons and widgets on every
+                // layout pass; active effects are applied afterwards.
+                target.CurrentScale = scale;
+                target.CurrentLift = 0;
+                target.CurrentGlow = 0;
+                target.CurrentSwing = 0;
+                target.CurrentOpacity = 1;
+                if (target is IconVisual iconVisual) iconVisual.CurrentLaunchGlow = 0;
+                target.ApplyAnimationState();
             }
         }
     }
@@ -1186,7 +1273,7 @@ public partial class DockWindow : Window
     /// second over a 1s window), plus frame/geometry times and the anchor /
     /// center stability readouts required by the spec (section 10).
     /// </summary>
-    private void UpdateDiagnostics(DateTime now, double dt)
+    private void UpdateDiagnostics(double nowSeconds, double dt)
     {
         // Frame time (how long a frame took), EMA + decaying max.
         if (dt > 0)
@@ -1194,18 +1281,18 @@ public partial class DockWindow : Window
         _engine.MaxFrameMs = Math.Max(_engine.MaxFrameMs * 0.995, dt * 1000);
 
         // Measurable FPS and algorithm update rate over a 1s window.
-        double windowSec = (now - _diagWindowStart).TotalSeconds;
+        double windowSec = nowSeconds - _diagWindowStartSeconds;
         if (windowSec >= 1.0)
         {
             _measuredFps = _diagFrames / windowSec;
             _updateHz = _diagUpdates / windowSec;
             _diagFrames = 0;
             _diagUpdates = 0;
-            _diagWindowStart = now;
+            _diagWindowStartSeconds = nowSeconds;
         }
 
-        if (now - _lastDiagUpdate < TimeSpan.FromMilliseconds(250)) return;
-        _lastDiagUpdate = now;
+        if (nowSeconds - _lastDiagUpdateSeconds < 0.25) return;
+        _lastDiagUpdateSeconds = nowSeconds;
 
         var scales = _engine.Scales;
         var centers = _engine.Centers;
@@ -1297,7 +1384,7 @@ public partial class DockWindow : Window
         {
             Slot = slot,
             Kind = kind,
-            Start = DateTime.UtcNow,
+            StartSeconds = _renderClock.Elapsed.TotalSeconds,
             DurationMs = durationMs,
             Strength = strength
         });
@@ -1322,7 +1409,7 @@ public partial class DockWindow : Window
         TriggerEffect(slot, _vm.Settings.DefaultHoverEffect);
     }
 
-    private void EvaluateEffects(DateTime now)
+    private void EvaluateEffects(double nowSeconds)
     {
         for (int i = _effects.Count - 1; i >= 0; i--)
         {
@@ -1330,7 +1417,7 @@ public partial class DockWindow : Window
             var target = AnimatableOf(eff.Slot);
             if (target == null) { _effects.RemoveAt(i); continue; }
 
-            double t = (now - eff.Start).TotalMilliseconds / eff.DurationMs;
+            double t = Math.Max(0, nowSeconds - eff.StartSeconds) * 1000.0 / eff.DurationMs;
             if (t >= 1)
             {
                 ResetAnimatedState(eff.Slot);
@@ -1343,14 +1430,14 @@ public partial class DockWindow : Window
 
             switch (eff.Kind)
             {
-                // Effects assign ABSOLUTE animated values: ApplyEngineLayout's
-                // per-frame reset is skipped once the engine settles, so any
-                // += / *= accumulation would compound every frame and run away.
+                // Effects assign ABSOLUTE animated values. ApplyEngineLayout resets
+                // the baseline before this method whenever effects are active, so
+                // values cannot accumulate across frames.
                 case HoverEffect.Bounce:
                     target.CurrentLift = Math.Abs(Math.Sin(t * Math.PI * 3)) * 14 * amp * (1 - t);
                     break;
                 case HoverEffect.Glow:
-                    target.CurrentGlow = Math.Max(target.CurrentGlow, Math.Min(1.0, wave * amp));
+                    target.CurrentGlow = Math.Min(1.0, wave * amp);
                     break;
                 case HoverEffect.Swing:
                     target.CurrentSwing = Math.Sin(t * Math.PI * 4) * 10 * amp * (1 - t);
@@ -1369,10 +1456,10 @@ public partial class DockWindow : Window
                     double env = t < 0.25 ? t / 0.25 : Math.Pow(1.0 - (t - 0.25) / 0.75, 1.6);
                     env = Math.Min(1.0, env * amp);
                     if (target is IconVisual iconVisual)
-                        iconVisual.CurrentLaunchGlow = Math.Max(iconVisual.CurrentLaunchGlow, env);
+                        iconVisual.CurrentLaunchGlow = env;
                     else
                         // A widget has no halo layer; the strength drives its glow.
-                        target.CurrentGlow = Math.Max(target.CurrentGlow, env);
+                        target.CurrentGlow = env;
                     break;
             }
             target.ApplyAnimationState();
@@ -1531,11 +1618,27 @@ public partial class DockWindow : Window
         // immediately.
         if (widget is GpuWidget gpu)
         {
-            var gpus = GpuWidget.GetAvailableGpus();
-            Logger.Info($"GPU widget menu opened: {gpus.Count} adapter(s) available.");
-            if (gpus.Count > 1)
+            MenuItem? gpuMenu = null;
+
+            void PopulateGpuMenu(IReadOnlyList<string> gpus)
             {
-                var gpuMenu = new MenuItem { Header = L.Current.Get("Widget_GpuSelect") };
+                if (gpus.Count <= 1)
+                {
+                    if (gpuMenu != null)
+                    {
+                        menu.Items.Remove(gpuMenu);
+                        gpuMenu = null;
+                    }
+                    return;
+                }
+
+                if (gpuMenu == null)
+                {
+                    gpuMenu = new MenuItem { Header = L.Current.Get("Widget_GpuSelect") };
+                    menu.Items.Add(gpuMenu);
+                }
+
+                gpuMenu.Items.Clear();
                 string currentGpu = widget.Item.WidgetGpu ?? string.Empty;
                 for (int i = 0; i < gpus.Count; i++)
                 {
@@ -1548,8 +1651,21 @@ public partial class DockWindow : Window
                     gpuItem.Click += (_, _) => ApplyWidgetGpu(gpu, g);
                     gpuMenu.Items.Add(gpuItem);
                 }
-                menu.Items.Add(gpuMenu);
             }
+
+            void UpdateGpuMenu(IReadOnlyList<string> gpus)
+            {
+                if (!Dispatcher.CheckAccess())
+                {
+                    Dispatcher.BeginInvoke(new Action(() => UpdateGpuMenu(gpus)));
+                    return;
+                }
+                if (menu.IsOpen) PopulateGpuMenu(gpus);
+            }
+
+            var cachedGpus = GpuWidget.GetAvailableGpus(UpdateGpuMenu);
+            PopulateGpuMenu(cachedGpus);
+            Logger.Info($"GPU widget menu opened: {cachedGpus.Count} cached adapter(s) available.");
         }
 
         // Properties → Foreground / Background: let the user pick the widget's accent
@@ -1627,35 +1743,59 @@ public partial class DockWindow : Window
     /// <summary>Applies a widget accent color, repaints the widget and persists it.</summary>
     private void ApplyWidgetColor(WidgetVisual widget, string color)
     {
+        string old = widget.Item.WidgetColor;
         widget.Item.WidgetColor = color;
+        try { _vm.Save(); }
+        catch
+        {
+            widget.Item.WidgetColor = old;
+            throw;
+        }
         widget.InvalidateVisual();
-        _vm.Save();
     }
 
     /// <summary>Applies a widget background color, repaints the widget and persists it.</summary>
     private void ApplyWidgetBackgroundColor(WidgetVisual widget, string color)
     {
+        string old = widget.Item.WidgetBackgroundColor;
         widget.Item.WidgetBackgroundColor = color;
+        try { _vm.Save(); }
+        catch
+        {
+            widget.Item.WidgetBackgroundColor = old;
+            throw;
+        }
         widget.InvalidateVisual();
-        _vm.Save();
     }
 
     /// <summary>Selects the disk the Disk widget monitors, repaints and persists it.</summary>
     private void ApplyWidgetDisk(DiskWidget widget, string drive)
     {
+        string old = widget.Item.WidgetDisk;
         widget.Item.WidgetDisk = drive;
+        try { _vm.Save(); }
+        catch
+        {
+            widget.Item.WidgetDisk = old;
+            throw;
+        }
         widget.Update();
         widget.InvalidateVisual();
-        _vm.Save();
     }
 
     /// <summary>Selects the GPU the GPU widget monitors, repaints and persists it.</summary>
     private void ApplyWidgetGpu(GpuWidget widget, string gpu)
     {
+        string old = widget.Item.WidgetGpu;
         widget.Item.WidgetGpu = gpu;
+        try { _vm.Save(); }
+        catch
+        {
+            widget.Item.WidgetGpu = old;
+            throw;
+        }
         widget.Update();
         widget.InvalidateVisual();
-        _vm.Save();
     }
 
     // ------------------------------------------------------------------
@@ -1731,8 +1871,8 @@ public partial class DockWindow : Window
         }
 
         // Move the dragged visual with the pointer.
-        if (_isHorizontal) Canvas.SetLeft(_dragSlot.Element, pos.X - _dragSlot.BaseSize / 2);
-        else Canvas.SetTop(_dragSlot.Element, pos.Y - _dragSlot.BaseSize / 2);
+        if (_isHorizontal) Canvas.SetLeft(_dragSlot.Element, pos.X - AxisExtent(_dragSlot) / 2);
+        else Canvas.SetTop(_dragSlot.Element, pos.Y - AxisExtent(_dragSlot) / 2);
 
         // Compute insertion index.
         _insertionIndex = ComputeInsertionIndex(_isHorizontal ? pos.X : pos.Y);
@@ -1776,23 +1916,23 @@ public partial class DockWindow : Window
 
     private int ComputeInsertionIndex(double axisPos)
     {
-        double spacing = _vm.Settings.IconSpacing;
+        double spacing = _effectiveSpacing;
         double pos = _restOrigin;
         for (int i = 0; i < _slots.Count; i++)
         {
-            double center = pos + _slots[i].BaseSize / 2;
+            double center = pos + AxisExtent(_slots[i]) / 2;
             if (axisPos < center) return i;
-            pos += _slots[i].BaseSize + spacing;
+            pos += AxisExtent(_slots[i]) + spacing;
         }
         return _slots.Count;
     }
 
     private void ShowDropIndicatorAt(int index)
     {
-        double spacing = _vm.Settings.IconSpacing;
+        double spacing = _effectiveSpacing;
         double pos = _restOrigin;
         for (int i = 0; i < index && i < _slots.Count; i++)
-            pos += _slots[i].BaseSize + spacing;
+            pos += AxisExtent(_slots[i]) + spacing;
 
         if (_isHorizontal)
         {
@@ -1856,9 +1996,16 @@ public partial class DockWindow : Window
                     {
                         if (Confirm(string.Format(L.Current.Get("Confirm_ReplaceIcon"), targetSlot.Item.Name, files[0])))
                         {
+                            string oldPath = targetSlot.Item.CustomIconPath;
                             targetSlot.Item.CustomIconPath = files[0];
                             _vm.IconService.InvalidateItem(targetSlot.Item);
-                            _vm.Save();
+                            try { _vm.Save(); }
+                            catch
+                            {
+                                targetSlot.Item.CustomIconPath = oldPath;
+                                _vm.IconService.InvalidateItem(targetSlot.Item);
+                                throw;
+                            }
                             var icon = _vm.IconService.GetIcon(targetSlot.Item, targetSlot.BaseSize);
                             if (icon != null) targetSlot.Icon.SetIcon(icon);
                             Logger.Info("Icon replaced for " + targetSlot.Item.Name);
@@ -1979,7 +2126,19 @@ public partial class DockWindow : Window
         foreach (DockEdge edge in Enum.GetValues<DockEdge>())
         {
             var mi = new MenuItem { Header = loc.Get("Edge_" + edge), IsCheckable = true, IsChecked = _vm.Settings.Edge == edge };
-            mi.Click += (_, _) => { _vm.Settings.Edge = edge; _vm.Save(); OnSettingsChanged(); };
+            mi.Click += (_, _) =>
+            {
+                var oldEdge = _vm.Settings.Edge;
+                _vm.Settings.Edge = edge;
+                try { _vm.Save(); }
+                catch
+                {
+                    _vm.Settings.Edge = oldEdge;
+                    OnSettingsChanged();
+                    throw;
+                }
+                OnSettingsChanged();
+            };
             posMenu.Items.Add(mi);
         }
         menu.Items.Add(posMenu);
@@ -2074,9 +2233,16 @@ public partial class DockWindow : Window
             new Action(ChangeIconDialog), DispatcherPriority.ApplicationIdle));
         Add("Item_ResetIcon", () =>
         {
+            string oldPath = item.CustomIconPath;
             item.CustomIconPath = string.Empty;
             _vm.IconService.InvalidateItem(item);
-            _vm.Save();
+            try { _vm.Save(); }
+            catch
+            {
+                item.CustomIconPath = oldPath;
+                _vm.IconService.InvalidateItem(item);
+                throw;
+            }
             var icon = _vm.IconService.GetIcon(item, visual.BaseSize);
             if (icon != null) visual.SetIcon(icon);
         });
@@ -2177,9 +2343,16 @@ public partial class DockWindow : Window
 
         if (ok == true)
         {
+            string oldPath = visual.Item.CustomIconPath;
             visual.Item.CustomIconPath = dlg.FileName;
             _vm.IconService.InvalidateItem(visual.Item);
-            _vm.Save();
+            try { _vm.Save(); }
+            catch
+            {
+                visual.Item.CustomIconPath = oldPath;
+                _vm.IconService.InvalidateItem(visual.Item);
+                throw;
+            }
             var icon = _vm.IconService.GetIcon(visual.Item, visual.BaseSize);
             if (icon != null) visual.SetIcon(icon);
         }
@@ -2207,7 +2380,17 @@ public partial class DockWindow : Window
 
     private void OpenSettings()
     {
+        if (_settingsWindow != null)
+        {
+            if (_settingsWindow.WindowState == WindowState.Minimized)
+                _settingsWindow.WindowState = WindowState.Normal;
+            _settingsWindow.Activate();
+            return;
+        }
+
         var window = new SettingsWindow(_vm) { Owner = this };
+        _settingsWindow = window;
+        window.Closed += (_, _) => _settingsWindow = null;
         window.Show();
     }
 
@@ -2229,8 +2412,8 @@ public partial class DockWindow : Window
         {
             // Window not rendered (hidden dock): fall back to its own placement.
             Logger.Warn($"Tray menu anchor fallback: {ex.Message}");
-            var dpi = VisualTreeHelper.GetDpi(this);
-            anchor = new Point(pt.x / dpi.DpiScaleX - Left, pt.y / dpi.DpiScaleY - Top);
+            double scale = GetDpi() / 96.0;
+            anchor = new Point(pt.x / scale - Left, pt.y / scale - Top);
         }
 
         OpenContextMenu(_vm.TrayService.BuildContextMenu(), anchor.X, anchor.Y);
@@ -2442,8 +2625,15 @@ public partial class DockWindow : Window
     {
         try
         {
+            // TransformToDevice maps DIPs to physical pixels; TransformFromDevice
+            // is the inverse and would invert every screen/DIP conversion.
+            var dpi = VisualTreeHelper.GetDpi(this);
+            double scale = dpi.DpiScaleX;
+            if (double.IsFinite(scale) && scale > 0) return scale * 96;
+
             var source = PresentationSource.FromVisual(this);
-            return source?.CompositionTarget?.TransformFromDevice.M11 * 96 ?? 96;
+            double transformScale = source?.CompositionTarget?.TransformToDevice.M11 ?? 1.0;
+            return double.IsFinite(transformScale) && transformScale > 0 ? transformScale * 96 : 96;
         }
         catch { return 96; }
     }
@@ -2575,8 +2765,7 @@ public partial class DockWindow : Window
         {
             for (int i = 0; i < _slots.Count; i++)
             {
-                double ext = _isHorizontal ? _slots[i].BaseSize : CrossExtent(_slots[i].Element);
-                if (ext <= 0) ext = _slots[i].BaseSize;
+                double ext = AxisExtent(_slots[i]);
                 var (a, b) = BarGeometryCalculator.AxisSpan(centers[i], ext, scales[i]);
                 lo = Math.Min(lo, a);
                 hi = Math.Max(hi, b);
@@ -3015,24 +3204,24 @@ public partial class DockWindow : Window
             bool overDock = dockRect.Contains(cursor);
             bool shouldShow = nearEdge || overDock;
 
-            var now = DateTime.UtcNow;
+            double now = _renderClock.Elapsed.TotalSeconds;
             if (shouldShow)
             {
-                _pendingHideAt = default;
+                _pendingHideAt = -1;
                 if (!_autoHideVisible)
                 {
-                    if (_pendingShowAt == default) _pendingShowAt = now;
-                    if ((now - _pendingShowAt).TotalMilliseconds >= _vm.Settings.AutoHideShowDelayMs)
+                    if (_pendingShowAt < 0) _pendingShowAt = now;
+                    if ((now - _pendingShowAt) * 1000 >= _vm.Settings.AutoHideShowDelayMs)
                         ShowDockAnimated();
                 }
             }
             else
             {
-                _pendingShowAt = default;
+                _pendingShowAt = -1;
                 if (_autoHideVisible && !overDock)
                 {
-                    if (_pendingHideAt == default) _pendingHideAt = now;
-                    if ((now - _pendingHideAt).TotalMilliseconds >= _vm.Settings.AutoHideHideDelayMs)
+                    if (_pendingHideAt < 0) _pendingHideAt = now;
+                    if ((now - _pendingHideAt) * 1000 >= _vm.Settings.AutoHideHideDelayMs)
                         HideDockAnimated();
                 }
             }
@@ -3126,6 +3315,26 @@ public partial class DockWindow : Window
         return idx >= 0 && idx < _engine.Centers.Count ? _engine.Centers[idx] : 0;
     }
 
+    /// <summary>Rendered center on the cross axis, including the current scale.</summary>
+    private double CrossCenterForSlot(DockSlot slot)
+    {
+        int idx = _slots.IndexOf(slot);
+        double scale = idx >= 0 && idx < _engine.Scales.Count ? _engine.Scales[idx] : 1.0;
+        var origin = ScaleOriginForEdge();
+        double o = _isHorizontal ? origin.Y : origin.X;
+        double fullCross = _isHorizontal ? CrossExtent(slot.Element) : CrossWidth(slot.Element);
+        if (fullCross <= 0) fullCross = slot.BaseSize;
+        return CrossAxisOffset(slot) + fullCross * (o + scale * (0.5 - o));
+    }
+
+    private (Func<double> CenterX, Func<double> CenterY) TooltipCenters(
+        DockSlot? slot, Func<double> axisCenter)
+    {
+        if (_isHorizontal)
+            return (() => axisCenter(), () => slot != null ? CrossCenterForSlot(slot) : Height / 2.0);
+        return (() => slot != null ? CrossCenterForSlot(slot) : Width / 2.0, () => axisCenter());
+    }
+
     /// <summary>
     /// Animated outer cross edge of a slot in dock-window coordinates — the edge
     /// facing away from the dock interior, i.e. the side the tooltip is shown on.
@@ -3162,10 +3371,12 @@ public partial class DockWindow : Window
         if (visual.Item == null) return;
         int idx = _slots.FindIndex(s => s.Icon == visual);
         var slot = idx >= 0 ? _slots[idx] : null;
+        var centers = TooltipCenters(slot, () => CenterForVisual(visual));
         _tooltipService?.Schedule(new DockTooltipService.TooltipTarget
         {
             Item = visual.Item,
-            CenterWin = () => CenterForVisual(visual),
+            CenterXWin = centers.CenterX,
+            CenterYWin = centers.CenterY,
             EdgeWin = slot != null ? () => OuterEdgeForSlot(slot) : null
         });
     }
@@ -3174,11 +3385,13 @@ public partial class DockWindow : Window
     {
         int idx = _slots.FindIndex(s => s.Widget == widget);
         var slot = idx >= 0 ? _slots[idx] : null;
+        var centers = TooltipCenters(slot, () => CenterForWidget(widget));
         _tooltipService?.Schedule(new DockTooltipService.TooltipTarget
         {
             Item = widget.Item,
             WidgetInfo = () => widget.GetTooltipInfo(),
-            CenterWin = () => CenterForWidget(widget),
+            CenterXWin = centers.CenterX,
+            CenterYWin = centers.CenterY,
             EdgeWin = slot != null ? () => OuterEdgeForSlot(slot) : null
         });
     }
@@ -3198,21 +3411,25 @@ public partial class DockWindow : Window
         if (slot.Widget != null)
         {
             var widget = slot.Widget;
+            var centers = TooltipCenters(slot, () => CenterForWidget(widget));
             _tooltipService?.ShowNow(new DockTooltipService.TooltipTarget
             {
                 Item = widget.Item,
                 WidgetInfo = () => widget.GetTooltipInfo(),
-                CenterWin = () => CenterForWidget(widget),
+                CenterXWin = centers.CenterX,
+                CenterYWin = centers.CenterY,
                 EdgeWin = () => OuterEdgeForSlot(slot)
             });
         }
         else if (slot.Icon?.Item != null)
         {
             var visual = slot.Icon;
+            var centers = TooltipCenters(slot, () => CenterForVisual(visual));
             _tooltipService?.ShowNow(new DockTooltipService.TooltipTarget
             {
                 Item = visual.Item,
-                CenterWin = () => CenterForVisual(visual),
+                CenterXWin = centers.CenterX,
+                CenterYWin = centers.CenterY,
                 EdgeWin = () => OuterEdgeForSlot(slot)
             });
         }
@@ -3364,7 +3581,7 @@ public partial class DockWindow : Window
         for (int i = 0; i < _slots.Count; i++)
         {
             double center = i < _restCentersWin.Length ? _restCentersWin[i] : 0;
-            double half = _slots[i].BaseSize / 2.0;
+            double half = AxisExtent(_slots[i]) / 2.0;
             spans.Add((center - half, center + half));
         }
         return spans;
@@ -3472,7 +3689,7 @@ public partial class DockWindow : Window
             // Along-axis extent and rendered span. The engine centre is the
             // rendered centre for any scale origin (ApplyEngineLayout solves the
             // layout position for it), so the span is centre ± extent*scale/2.
-            double axisExtent = _isHorizontal ? slot.BaseSize : CrossExtent(slot.Element);
+            double axisExtent = AxisExtent(slot);
             var (aStart, aEnd) = BarGeometryCalculator.AxisSpan(center, axisExtent, scale);
             axisStarts.Add(aStart);
             axisEnds.Add(aEnd);

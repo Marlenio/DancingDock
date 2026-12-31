@@ -34,11 +34,12 @@ public static class Logger
 
     private static void Write(LogLevel level, string message)
     {
-        if (level < _minLevel) return;
         try
         {
             lock (Sync)
             {
+                // Initialize changes _minLevel under the same lock.
+                if (level < _minLevel) return;
                 if (string.IsNullOrEmpty(_logDirectory)) return;
                 string file = Path.Combine(_logDirectory, $"dancingdock-{DateTime.Now:yyyyMMdd}.log");
 

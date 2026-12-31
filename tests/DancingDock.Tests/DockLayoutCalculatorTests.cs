@@ -107,9 +107,9 @@ public class DockLayoutCalculatorTests
         var monitor = Monitor(1920, 0, 2560, 1440);
 
         var (x, y, w, h) = DockLayoutCalculator.ComputeDockRect(
-            800, 64, DockEdge.Bottom, DockAlignment.Center, 0, 0, monitor);
+            800, 64, DockEdge.Bottom, DockAlignment.Center, 0, 120, monitor);
 
-        Assert.Equal(1920 + (2560 - 800) / 2, x);
+        Assert.Equal(1920 + (2560 - 800) / 2 + 120, x);
         Assert.Equal(1440 - 64, y);
         Assert.Equal(800, w);
         Assert.Equal(64, h);
@@ -123,6 +123,30 @@ public class DockLayoutCalculatorTests
 
         Assert.Equal(1920, w);
         Assert.Equal(0, x);
+    }
+
+    [Fact]
+    public void Bottom_ExcessiveThickness_IsClampedToMonitorHeight()
+    {
+        var (x, y, w, h) = DockLayoutCalculator.ComputeDockRect(
+            800, 2000, DockEdge.Bottom, DockAlignment.Center, 0, 0, Monitor(0, 0, 1920, 1080));
+
+        Assert.Equal(560, x);
+        Assert.Equal(0, y);
+        Assert.Equal(800, w);
+        Assert.Equal(1080, h);
+    }
+
+    [Fact]
+    public void Left_ExcessiveThickness_IsClampedToMonitorWidth()
+    {
+        var (x, y, w, h) = DockLayoutCalculator.ComputeDockRect(
+            2000, 700, DockEdge.Left, DockAlignment.Center, 0, 0, Monitor(0, 0, 1920, 1080));
+
+        Assert.Equal(0, x);
+        Assert.Equal(190, y);
+        Assert.Equal(1920, w);
+        Assert.Equal(700, h);
     }
 
     [Fact]

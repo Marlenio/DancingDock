@@ -15,7 +15,8 @@ namespace DancingDock.Rendering;
 /// the stable rest frame); it never translates the dock. Because the layout is
 /// recomputed from scratch every frame (never from the previous frame's
 /// position), offsets cannot accumulate and the row returns exactly to its rest
-/// geometry when the activation reaches zero.
+/// geometry when the activation reaches zero. The optional axis clamp only
+/// keeps an overlong row inside the available window.
 /// </summary>
 public sealed class DockAnimationEngine
 {
@@ -95,7 +96,7 @@ public sealed class DockAnimationEngine
     /// <param name="pointerWin">Pointer position along the dock axis, in window coordinates.</param>
     /// <param name="active">True while the pointer is over the dock.</param>
     /// <param name="restCentersWin">Rest centers in window coordinates.</param>
-    /// <param name="baseSizes">Rest width of each element.</param>
+    /// <param name="baseSizes">Rest extent of each element along the dock axis (width for horizontal docks, full height for vertical docks).</param>
     /// <param name="spacing">Gap between elements.</param>
     /// <param name="axisLength">Window length along the axis (DIP).</param>
     /// <returns>True while the geometry is still changing.</returns>
@@ -103,6 +104,10 @@ public sealed class DockAnimationEngine
         double dt, double pointerWin, bool active,
         double[] restCentersWin, double[] baseSizes, double spacing, double axisLength)
     {
+        // Callers normally supply a Stopwatch delta. Clamp invalid or backward
+        // wall-clock deltas here as a second line of defence.
+        if (double.IsNaN(dt) || dt < 0) dt = 0;
+
         int n = baseSizes.Length;
         if (n == 0) return false;
         if (_scales.Length != n) Configure(n);
@@ -112,6 +117,15 @@ public sealed class DockAnimationEngine
         // Row origin in window coordinates (rest frame). This is a stable
         // reference: it does not depend on the pointer or the previous frame.
         double restOrigin = restCentersWin[0] - baseSizes[0] / 2.0;
+        // A fixed-relayout row that is already too long must use the same safe
+        // axis fallback instead of being copied outside the window.
+        bool restOverflowsAxis = false;
+        if (!double.IsNaN(axisLength) && !double.IsInfinity(axisLength) && axisLength > 0)
+        {
+            double restWidth = Math.Max(0, spacing) * (n - 1);
+            for (int i = 0; i < n; i++) restWidth += baseSizes[i];
+            restOverflowsAxis = restWidth > axisLength;
+        }
 
         // 1. Logical influence point in the stable REST frame. The pointer only
         //    selects the peak of the curve; it never moves the dock. No inverse
@@ -133,7 +147,7 @@ public sealed class DockAnimationEngine
             _activation = 0;
             _logical = double.NaN;
             for (int i = 0; i < n; i++) _scales[i] = 1.0;
-            LayoutRow(baseSizes, spacing, _scales, restOrigin);
+            LayoutRow(baseSizes, spacing, _scales, axisLength);
             IsSettled = true;
             _layoutWatch.Stop();
             LayoutMs = _layoutWatch.Elapsed.TotalMilliseconds;
@@ -150,10 +164,11 @@ public sealed class DockAnimationEngine
             maxDelta = Math.Max(maxDelta, Math.Abs(target - _scales[i]));
             _scales[i] = target;
         }
+        ConstrainScalesToAxis(baseSizes, spacing, axisLength);
 
         // 6. Deterministic anchored layout (no accumulation, no pointer shift).
-        if (DynamicRelayout)
-            LayoutRow(baseSizes, spacing, _scales, restOrigin);
+        if (DynamicRelayout || restOverflowsAxis)
+            LayoutRow(baseSizes, spacing, _scales, axisLength);
         else
         {
             // No repositioning: elements scale in place at their rest centers.
@@ -178,7 +193,8 @@ public sealed class DockAnimationEngine
                 _scales[i] = MagnificationEngine.CalculateScale(
                     Math.Abs(restCenterRow - _logical), Radius, MaxScale, _activation, Curve);
             }
-            if (DynamicRelayout) LayoutRow(baseSizes, spacing, _scales, restOrigin);
+            ConstrainScalesToAxis(baseSizes, spacing, axisLength);
+            if (DynamicRelayout || restOverflowsAxis) LayoutRow(baseSizes, spacing, _scales, axisLength);
             else Array.Copy(restCentersWin, _centers, n);
         }
         IsSettled = settled;
@@ -188,25 +204,47 @@ public sealed class DockAnimationEngine
         return !settled;
     }
 
+    /// <summary>Limits magnification to the available window axis.</summary>
+    private void ConstrainScalesToAxis(double[] baseSizes, double spacing, double axisLength)
+    {
+        if (double.IsNaN(axisLength) || double.IsInfinity(axisLength) || axisLength <= 0) return;
+        int n = baseSizes.Length;
+        double restWidth = Math.Max(0, spacing) * (n - 1);
+        double excess = 0;
+        for (int i = 0; i < n; i++)
+        {
+            restWidth += baseSizes[i];
+            excess += baseSizes[i] * Math.Max(0, _scales[i] - 1.0);
+        }
+        if (restWidth + excess <= axisLength) return;
+
+        double factor = excess > 0
+            ? Math.Clamp((axisLength - restWidth) / excess, 0.0, 1.0)
+            : 0.0;
+        for (int i = 0; i < n; i++)
+            _scales[i] = 1.0 + (_scales[i] - 1.0) * factor;
+    }
+
     /// <summary>
     /// Recomputes the row layout from scratch for the given scales: applies the
     /// displacement budget (compress gaps, then reduce magnification if needed),
     /// lays the elements out cumulatively from a deterministic start position
     /// derived from the fixed anchor, and writes window-coordinate centers.
     /// </summary>
-    private void LayoutRow(double[] baseSizes, double spacing, double[] scales, double restOrigin)
+    private void LayoutRow(double[] baseSizes, double spacing, double[] scales, double axisLength)
     {
         int n = baseSizes.Length;
+        double maxScale = Math.Max(1.0, MaxScale);
 
         double maxExcess = 0;
         double desiredExcess = 0;
         for (int i = 0; i < n; i++)
         {
-            maxExcess += baseSizes[i] * (MaxScale - 1.0);
+            maxExcess += baseSizes[i] * (maxScale - 1.0);
             desiredExcess += baseSizes[i] * (scales[i] - 1.0);
         }
 
-        double effSpacing = spacing;
+        double effSpacing = Math.Max(0, spacing);
         double[] effScales = scales;
 
         // Displacement budget: cap the lateral expansion. Compress gaps first,
@@ -215,10 +253,10 @@ public sealed class DockAnimationEngine
         if (desiredExcess > budgetExcess && n > 1)
         {
             double over = desiredExcess - budgetExcess;
-            double minSpacing = Math.Min(spacing, 2.0);
-            double gapRoom = (spacing - minSpacing) * (n - 1);
+            double minSpacing = Math.Min(effSpacing, 2.0);
+            double gapRoom = (effSpacing - minSpacing) * (n - 1);
             double gapCut = Math.Min(gapRoom, over);
-            effSpacing = spacing - gapCut / (n - 1);
+            effSpacing -= gapCut / (n - 1);
             double remaining = over - gapCut;
             if (remaining > 1e-6 && desiredExcess > 1e-6)
             {
@@ -229,11 +267,33 @@ public sealed class DockAnimationEngine
         }
 
         MagnificationEngine.ComputeVisualCenters(baseSizes, effSpacing, effScales, _rowCenters, out _totalWidth);
+        bool hasAxisLength = !double.IsNaN(axisLength) && !double.IsInfinity(axisLength) && axisLength > 0;
+
+        // Reducing only the magnification excess cannot fit a row whose rest
+        // width already exceeds the window. In that exceptional case, uniformly
+        // fit elements and gaps, and publish the same scales used for the centers
+        // so the window does not apply a different transform to the visuals.
+        if (hasAxisLength && double.IsFinite(_totalWidth) && _totalWidth > axisLength && _totalWidth > 0)
+        {
+            double fit = axisLength / _totalWidth;
+            effSpacing *= fit;
+            for (int i = 0; i < n; i++)
+            {
+                effScales[i] *= fit;
+                _scales[i] = effScales[i];
+            }
+            MagnificationEngine.ComputeVisualCenters(baseSizes, effSpacing, effScales, _rowCenters, out _totalWidth);
+        }
 
         // Deterministic start from the FIXED anchor (never from the previous frame).
         double start = AnchorCentered
             ? AnchorWin - _totalWidth / 2.0
             : (AnchorRight ? AnchorWin - _totalWidth : AnchorWin);
+        if (hasAxisLength && double.IsFinite(_totalWidth))
+        {
+            double maxStart = Math.Max(0, axisLength - _totalWidth);
+            start = Math.Clamp(start, 0, maxStart);
+        }
 
         for (int i = 0; i < n; i++) _centers[i] = start + _rowCenters[i];
         _animatedCenter = start + _totalWidth / 2.0;

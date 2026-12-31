@@ -52,6 +52,8 @@ public static class WindowTheme
     private static readonly List<Window> s_windows = new();
     private static ResourceDictionary? s_light;
     private static ResourceDictionary? s_dark;
+    private static string? s_setting;
+    private static bool s_systemEventsSubscribed;
 
     public static Mode Current { get; private set; } = Mode.Light;
 
@@ -95,9 +97,46 @@ public static class WindowTheme
     /// </summary>
     public static void ApplySetting(string? setting)
     {
+        s_setting = setting;
+        EnsureSystemEventsSubscription();
         Current = Resolve(setting, SystemUsesDark());
         foreach (var window in s_windows.ToArray())
             ApplyPalette(window);
+    }
+
+    private static void EnsureSystemEventsSubscription()
+    {
+        if (s_systemEventsSubscribed) return;
+        SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+        s_systemEventsSubscribed = true;
+    }
+
+    private static void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+    {
+        if (!IsAutoSetting(s_setting)) return;
+
+        // SystemEvents can arrive on a non-UI thread; WPF resources must be
+        // swapped on the dispatcher that owns the registered windows.
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher != null && !dispatcher.CheckAccess())
+            dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (IsAutoSetting(s_setting)) ApplySetting(s_setting);
+            }));
+        else
+            ApplySetting(s_setting);
+    }
+
+    private static bool IsAutoSetting(string? setting)
+    {
+        switch (setting?.Trim().ToLowerInvariant())
+        {
+            case SettingLight:
+            case SettingDark:
+                return false;
+            default:
+                return true;
+        }
     }
 
     /// <summary>
@@ -181,6 +220,9 @@ public static class WindowTheme
     /// the context menus — merge it themselves through <see cref="MenuTheme"/>.
     /// </summary>
     public static ResourceDictionary CurrentPalette() => Current == Mode.Dark ? DarkPalette() : LightPalette();
+
+    internal static bool IsPalette(ResourceDictionary dictionary)
+        => ReferenceEquals(dictionary, s_light) || ReferenceEquals(dictionary, s_dark);
 
     private static ResourceDictionary LoadPalette(string uri)
         => new() { Source = new Uri(uri, UriKind.Absolute) };

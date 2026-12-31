@@ -145,13 +145,46 @@ public class TooltipWindow : Window
     /// whole dock window; when no edge is supplied it falls back to the window
     /// edge.
     /// </summary>
+    // Kept for callers that only have one center coordinate. New dock
+    // integrations should use the overload with separate X/Y centers.
     public void ShowAt(Window anchor, double centerWin, double? edgeWin = null)
     {
+        bool horizontal = _vm.Settings.Edge == DockEdge.Top || _vm.Settings.Edge == DockEdge.Bottom;
+        ShowAt(
+            anchor,
+            horizontal ? centerWin : anchor.Width / 2.0,
+            horizontal ? anchor.Height / 2.0 : centerWin,
+            edgeWin);
+    }
+
+    public void ShowAt(Window anchor, double centerXWin, double centerYWin, double? edgeWin)
+    {
         Show();
+        UpdateLayout();
+
+        // SizeToContent leaves Width/Height as NaN. ActualWidth/ActualHeight are
+        // the laid-out values; the content measurement is a safe fallback for a
+        // window that has not completed its first layout pass.
+        double width = ActualWidth;
+        double height = ActualHeight;
+        if (!IsUsableSize(width)) width = Width;
+        if (!IsUsableSize(height)) height = Height;
+        if (!IsUsableSize(width) || !IsUsableSize(height))
+        {
+            if (Content is FrameworkElement content)
+            {
+                content.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                var desired = content.DesiredSize;
+                if (!IsUsableSize(width) && IsUsableSize(desired.Width)) width = desired.Width;
+                if (!IsUsableSize(height) && IsUsableSize(desired.Height)) height = desired.Height;
+            }
+        }
+        width = IsUsableSize(width) ? width : 0;
+        height = IsUsableSize(height) ? height : 0;
 
         // Screen coordinates of the element's current center (dock window is borderless).
-        double centerX = anchor.Left + centerWin;
-        double centerY = anchor.Top + centerWin;
+        double centerX = anchor.Left + centerXWin;
+        double centerY = anchor.Top + centerYWin;
 
         double offsetX, offsetY;
         const double gap = 6;
@@ -161,24 +194,24 @@ public class TooltipWindow : Window
             case DockEdge.Bottom:
                 // Above the icon (the dock grows upward): icon top edge. Fallback
                 // (no edge) = window top edge, i.e. the original window-edge placement.
-                offsetX = centerX - Width / 2;
-                offsetY = anchor.Top + (edgeWin ?? 0) - Height - gap;
+                offsetX = centerX - width / 2;
+                offsetY = anchor.Top + (edgeWin ?? 0) - height - gap;
                 break;
             case DockEdge.Top:
                 // Below the icon (the dock grows downward): icon bottom edge. Fallback
                 // (no edge) = window bottom edge, i.e. the original window-edge placement.
-                offsetX = centerX - Width / 2;
+                offsetX = centerX - width / 2;
                 offsetY = anchor.Top + (edgeWin ?? anchor.Height) + gap;
                 break;
             case DockEdge.Left:
                 // Right of the icon (the dock grows rightward): icon right edge.
                 offsetX = anchor.Left + (edgeWin ?? anchor.Width) + gap;
-                offsetY = centerY - Height / 2;
+                offsetY = centerY - height / 2;
                 break;
             default: // Right
                 // Left of the icon (the dock grows leftward): icon left edge.
-                offsetX = anchor.Left + (edgeWin ?? 0) - Width - gap;
-                offsetY = centerY - Height / 2;
+                offsetX = anchor.Left + (edgeWin ?? 0) - width - gap;
+                offsetY = centerY - height / 2;
                 break;
         }
 
@@ -187,12 +220,15 @@ public class TooltipWindow : Window
         // only, so with the dock on a secondary monitor the tooltip was dragged
         // back toward the primary instead of staying on its own screen.
         var wa = GetAnchorWorkArea(anchor);
-        offsetX = Math.Max(wa.Left + 4, Math.Min(offsetX, wa.Right - Width - 4));
-        offsetY = Math.Max(wa.Top + 4, Math.Min(offsetY, wa.Bottom - Height - 4));
+        offsetX = Math.Max(wa.Left + 4, Math.Min(offsetX, wa.Right - width - 4));
+        offsetY = Math.Max(wa.Top + 4, Math.Min(offsetY, wa.Bottom - height - 4));
 
         Left = offsetX;
         Top = offsetY;
     }
+
+    private static bool IsUsableSize(double value)
+        => !double.IsNaN(value) && !double.IsInfinity(value) && value > 0;
 
     /// <summary>
     /// Work area (in DIPs, the same space as Window.Left/Top) of the monitor

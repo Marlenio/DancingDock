@@ -50,6 +50,7 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
     public event Action? LockChanged;
 
     private bool _disposed;
+    private bool? _nonDockedAppsEnabled;
 
     public MainViewModel(string? configDirectory = null, bool safeMode = false)
     {
@@ -59,18 +60,21 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
 
         if (safeMode)
         {
-            // Safe mode: reset appearance-related settings to defaults.
-            var defaults = new AppSettings();
-            Settings.ActiveTheme = defaults.ActiveTheme;
-            Settings.IconSize = defaults.IconSize;
-            Settings.IconSpacing = defaults.IconSpacing;
-            Settings.MagnificationEnabled = defaults.MagnificationEnabled;
-            Settings.MaxIconSize = defaults.MaxIconSize;
-            Settings.MagnificationRadius = defaults.MagnificationRadius;
-            Settings.DisplayMode = defaults.DisplayMode;
-            Settings.Edge = defaults.Edge;
-            Settings.Alignment = defaults.Alignment;
-            Settings.AutoHideEnabled = false;
+            // Safe mode resets the complete dock appearance/layout/animation
+            // configuration. Preserve behavior, localization, autostart and the
+            // dialog theme so recovery does not unexpectedly change those choices.
+            var previous = Settings;
+            Config.Settings = new AppSettings
+            {
+                DefaultClickBehavior = previous.DefaultClickBehavior,
+                ShowRunningIndicator = previous.ShowRunningIndicator,
+                ShowOpenNonDockedApps = previous.ShowOpenNonDockedApps,
+                Locked = previous.Locked,
+                Language = previous.Language,
+                AutoStart = previous.AutoStart,
+                UiTheme = previous.UiTheme,
+                Extra = previous.Extra
+            };
             ConfigService.Save(Config);
             Logger.Info("Started in safe mode; appearance settings reset.");
         }
@@ -101,15 +105,17 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
 
         RunningAppService.SetItems(Items);
         RunningAppService.SetShowNonDocked(Settings.ShowOpenNonDockedApps);
+        _nonDockedAppsEnabled = Settings.ShowOpenNonDockedApps;
         RunningAppService.RunningChanged += OnRunningChanged;
-        MonitorService.MonitorsChanged += () => { SettingsChanged?.Invoke(); };
+        RunningAppService.NonDockedWindowsChanged += OnNonDockedWindowsChanged;
+        MonitorService.MonitorsChanged += OnMonitorsChanged;
 
-        TrayService.ShowHideRequested += () => ShowHideRequested?.Invoke();
-        TrayService.SettingsRequested += () => ShowSettingsRequested?.Invoke();
+        TrayService.ShowHideRequested += OnTrayShowHideRequested;
+        TrayService.SettingsRequested += OnTraySettingsRequested;
         TrayService.LockToggleRequested += ToggleLock;
         TrayService.RestartRequested += Restart;
-        TrayService.ExitRequested += () => ExitRequested?.Invoke();
-        TrayService.AboutRequested += () => AboutRequested?.Invoke();
+        TrayService.ExitRequested += OnTrayExitRequested;
+        TrayService.AboutRequested += OnTrayAboutRequested;
         TrayService.TooltipsEnabledProvider = () => Settings.TooltipsEnabled;
         TrayService.TooltipToggleRequested += ToggleTooltips;
     }
@@ -117,8 +123,14 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
     /// <summary>Toggles hover tooltips from the tray menu (user request).</summary>
     private void ToggleTooltips()
     {
-        Settings.TooltipsEnabled = !Settings.TooltipsEnabled;
-        Save();
+        bool old = Settings.TooltipsEnabled;
+        Settings.TooltipsEnabled = !old;
+        try { Save(); }
+        catch
+        {
+            Settings.TooltipsEnabled = old;
+            throw;
+        }
         RaiseSettingsChanged();
     }
 
@@ -135,7 +147,30 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         RunningStateChanged?.Invoke();
     }
 
+    private void OnMonitorsChanged() => RaiseSettingsChanged();
+    private void OnTrayShowHideRequested() => ShowHideRequested?.Invoke();
+    private void OnTraySettingsRequested() => ShowSettingsRequested?.Invoke();
+    private void OnTrayExitRequested() => ExitRequested?.Invoke();
+    private void OnTrayAboutRequested() => AboutRequested?.Invoke();
+
     public event Action? RunningStateChanged;
+    public event Action<IReadOnlyList<RunningAppService.WindowEntry>>? NonDockedWindowsChanged;
+
+    private void OnNonDockedWindowsChanged(IReadOnlyList<RunningAppService.WindowEntry> windows)
+        => NonDockedWindowsChanged?.Invoke(windows);
+
+    private void SyncNonDockedApps()
+    {
+        bool show = Settings.ShowOpenNonDockedApps;
+        RunningAppService.SetShowNonDocked(show);
+        if (!show && _nonDockedAppsEnabled == true)
+        {
+            // RunningAppService does not emit while disabled; explicitly clear
+            // the last non-docked list for subscribers.
+            NonDockedWindowsChanged?.Invoke(Array.Empty<RunningAppService.WindowEntry>());
+        }
+        _nonDockedAppsEnabled = show;
+    }
 
     // ---------- Item management ----------
 
@@ -150,9 +185,10 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         if (Settings.Locked) return;
         if (index < 0 || index > Items.Count) index = Items.Count;
+        var updated = Items.ToList();
+        updated.Insert(index, item);
+        SaveItems(updated);
         Items.Insert(index, item);
-        Config.Items = Items.ToList();
-        Save();
         ItemsChanged?.Invoke();
         SyncRunningItems();
         Logger.Info($"Item added: {item.Name} ({item.Kind})");
@@ -189,9 +225,12 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
     public void RemoveItem(DockItem item)
     {
         if (Settings.Locked) return;
-        Items.Remove(item);
-        Config.Items = Items.ToList();
-        Save();
+        int index = Items.IndexOf(item);
+        if (index < 0) return;
+        var updated = Items.ToList();
+        updated.RemoveAt(index);
+        SaveItems(updated);
+        Items.RemoveAt(index);
         ItemsChanged?.Invoke();
         SyncRunningItems();
         Logger.Info($"Item removed: {item.Name}");
@@ -204,9 +243,11 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         if (old < 0) return;
         newIndex = Math.Clamp(newIndex, 0, Items.Count - 1);
         if (newIndex == old) return;
+        var updated = Items.ToList();
+        updated.RemoveAt(old);
+        updated.Insert(newIndex, item);
+        SaveItems(updated);
         Items.Move(old, newIndex);
-        Config.Items = Items.ToList();
-        Save();
         ItemsChanged?.Invoke();
         SyncRunningItems();
     }
@@ -226,9 +267,20 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public void SetTheme(string themeName, bool persist)
     {
-        Settings.ActiveTheme = themeName;
-        ActiveTheme = WithSharedReflection(ThemeLibrary.GetTheme(themeName, Config.CustomThemes));
-        if (persist) Save();
+        string oldName = Settings.ActiveTheme;
+        var oldTheme = ActiveTheme;
+        try
+        {
+            Settings.ActiveTheme = themeName;
+            ActiveTheme = WithSharedReflection(ThemeLibrary.GetTheme(themeName, Config.CustomThemes));
+            if (persist) Save();
+        }
+        catch
+        {
+            Settings.ActiveTheme = oldName;
+            ActiveTheme = oldTheme;
+            throw;
+        }
     }
 
     public List<DockTheme> GetAllThemes()
@@ -248,9 +300,10 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
     /// changes them. The visuals keep reading the theme object, so every theme the
     /// app hands out (the active one, the gallery list) gets these values applied.
     /// </summary>
-    private DockTheme WithSharedReflection(DockTheme theme)
+    private DockTheme WithSharedReflection(DockTheme theme) => WithSharedReflection(theme, Settings);
+
+    private DockTheme WithSharedReflection(DockTheme theme, AppSettings s)
     {
-        var s = Settings;
         theme.ReflectionEnabled = s.ReflectionEnabled ?? true;
         theme.ReflectionGap = Math.Max(0, s.ReflectionGap ?? 0);
         theme.ReflectionWidthScale = Math.Max(0.1, s.ReflectionWidthScale ?? 1.0);
@@ -275,6 +328,7 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public void SaveCustomTheme(DockTheme theme, bool persist)
     {
+        var original = Config.CustomThemes.ToList();
         var existing = Config.CustomThemes.FirstOrDefault(t => t.Name == theme.Name);
         if (existing != null)
         {
@@ -285,22 +339,64 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             Config.CustomThemes.Add(theme);
         }
-        if (persist) Save();
+        if (persist)
+        {
+            try { Save(); }
+            catch
+            {
+                Config.CustomThemes.Clear();
+                Config.CustomThemes.AddRange(original);
+                throw;
+            }
+        }
     }
 
     // ---------- Persistence ----------
 
-    public void Save()
+    public void Save() => SaveItems(Items);
+
+    private void SaveItems(IEnumerable<DockItem> items)
     {
+        // ConfigService normalizes its input. Use deep copies so normalization or
+        // a failed write cannot mutate the live settings/items/themes.
         try
         {
-            Config.Items = Items.ToList();
-            ConfigService.Save(Config);
+            var candidateItems = items.Select(item => item.Clone()).ToList();
+            var candidate = new AppConfig
+            {
+                SchemaVersion = Config.SchemaVersion,
+                Settings = CloneSettings(Config.Settings),
+                Items = candidateItems,
+                CustomThemes = Config.CustomThemes.Select(theme => theme.Clone()).ToList()
+            };
+            ConfigService.Save(candidate);
+            // Keep the live object identities. Callers update ObservableCollection
+            // only after this method succeeds; Config.Items mirrors the same list.
+            Config.Items = items.ToList();
+            Config.SchemaVersion = candidate.SchemaVersion;
         }
         catch (Exception ex)
         {
-            Logger.Error("Save failed", ex);
+            ShowError("Save failed", ex);
+            throw;
         }
+    }
+
+    private static AppSettings CloneSettings(AppSettings settings)
+    {
+        string json = System.Text.Json.JsonSerializer.Serialize(settings);
+        return System.Text.Json.JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
+    }
+
+    private static void ShowError(string operation, Exception ex)
+    {
+        Logger.Error(operation, ex);
+        try
+        {
+            System.Windows.MessageBox.Show(ex.Message, L.Current.Get("AppName"),
+                System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
+        }
+        catch { /* the original exception is still propagated */ }
     }
 
     // Coalesces the rapid Save() calls coming from live slider drags (e.g. the
@@ -320,7 +416,8 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
             _saveDebounce.Tick += (_, _) =>
             {
                 _saveDebounce!.Stop();
-                Save();
+                try { Save(); }
+                catch { /* Save has already reported the error. */ }
             };
         }
         _saveDebounce.Stop();
@@ -331,24 +428,54 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public void ImportConfiguration(string path)
     {
+        // ImportFrom validates a separate object. Prepare every dependent object
+        // before saving or changing the live configuration.
         var imported = ConfigService.ImportFrom(path);
+        imported.Items = imported.Items.Select(item => item.Clone()).ToList();
+        imported.CustomThemes = imported.CustomThemes.Select(theme => theme.Clone()).ToList();
+        var importedTheme = WithSharedReflection(
+            ThemeLibrary.GetTheme(imported.Settings.ActiveTheme, imported.CustomThemes), imported.Settings);
+        var importedLoc = new LocalizationManager(imported.Settings.Language);
+
+        // Persist the candidate first. If validation or the atomic save fails,
+        // Config, Items, themes and localization remain untouched.
+        try { ConfigService.Save(imported); }
+        catch (Exception ex)
+        {
+            ShowError("Import save failed", ex);
+            throw;
+        }
+
         Config = imported;
         Items.Clear();
         foreach (var item in imported.Items) Items.Add(item);
-        Loc.SetLanguage(imported.Settings.Language);
-        ActiveTheme = WithSharedReflection(ThemeLibrary.GetTheme(imported.Settings.ActiveTheme, imported.CustomThemes));
-        Save();
-        ItemsChanged?.Invoke();
-        SettingsChanged?.Invoke();
+        Config.Items = Items.ToList();
+        Loc = importedLoc;
+        LocalizationManager.Current = Loc;
+        ActiveTheme = importedTheme;
+        IconService.ShowShortcutArrows = Settings.ShowShortcutArrows;
         SyncRunningItems();
+        RunningAppService.SetShowNonDocked(Settings.ShowOpenNonDockedApps);
+        try { WindowTheme.ApplySetting(Settings.UiTheme); }
+        catch (Exception ex) { Logger.Error("Could not apply imported window theme", ex); }
+
+        ItemsChanged?.Invoke();
+        RaiseSettingsChanged();
     }
 
     /// <summary>Notifies listeners that settings changed (used by the settings window).</summary>
     public void RaiseSettingsChanged()
     {
-        // Keep the icon pipeline in sync with appearance-affecting options
-        // (spec §9: shortcut-arrow show/hide).
+        // ApplyLive can write a typed offset before this notification. Keep the
+        // same bounds as Apply and PositionDock.
+        Settings.Offset = Math.Clamp(Settings.Offset, -4000, 4000);
+        Settings.EdgeDistance = Math.Clamp(Settings.EdgeDistance,
+            AppSettings.EdgeDistanceMin, AppSettings.EdgeDistanceMax);
         IconService.ShowShortcutArrows = Settings.ShowShortcutArrows;
+        SyncNonDockedApps();
+
+        // All callers use this single notification point, after the service
+        // synchronization above. ImportConfiguration does not raise it again.
         SettingsChanged?.Invoke();
     }
 
@@ -358,8 +485,14 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public void ToggleLock()
     {
-        Settings.Locked = !Settings.Locked;
-        Save();
+        bool old = Settings.Locked;
+        Settings.Locked = !old;
+        try { Save(); }
+        catch
+        {
+            Settings.Locked = old;
+            throw;
+        }
         LockChanged?.Invoke();
     }
 
@@ -405,26 +538,47 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public void Restart()
     {
+        // A failed save aborts the hand-off and leaves this instance running.
         Save();
-        // Free the single-instance mutex BEFORE spawning the replacement: the new
-        // process races this one's shutdown, and OnExit releases the mutex only
-        // later, so the replacement would usually see "already running" and quit.
-        App.ReleaseSingleInstanceLock();
+
         var psi = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!)
         {
             UseShellExecute = true
         };
         foreach (var arg in Environment.GetCommandLineArgs().Skip(1))
-            psi.ArgumentList.Add(arg);
+        {
+            if (!arg.Equals("--restart-handoff", StringComparison.OrdinalIgnoreCase))
+                psi.ArgumentList.Add(arg);
+        }
+        // The replacement waits for this instance to release the single-instance
+        // mutex. Starting it first gives us a verified hand-off point.
+        psi.ArgumentList.Add("--restart-handoff");
+
+        System.Diagnostics.Process? replacement = null;
         try
         {
-            System.Diagnostics.Process.Start(psi);
-            ExitRequested?.Invoke();
+            replacement = System.Diagnostics.Process.Start(psi);
+            if (replacement == null) throw new InvalidOperationException("The replacement process could not be started.");
         }
         catch (Exception ex)
         {
-            Logger.Error("Restart failed", ex);
+            replacement?.Dispose();
+            App.ReacquireSingleInstanceLock();
+            ShowError("Restart failed", ex);
+            return; // do not request exit; the old instance stays alive
         }
+
+        if (!App.ReleaseSingleInstanceLock())
+        {
+            try { if (!replacement.HasExited) replacement.Kill(); } catch { /* best effort */ }
+            replacement.Dispose();
+            App.ReacquireSingleInstanceLock();
+            ShowError("Restart failed", new InvalidOperationException("The single-instance mutex could not be released."));
+            return;
+        }
+
+        replacement.Dispose();
+        ExitRequested?.Invoke();
     }
 
     public void RequestExit() => ExitRequested?.Invoke();
@@ -437,12 +591,35 @@ public class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _saveDebounce?.Stop(); // flush below, no stray timer write afterwards
-        Save();
-        RunningAppService.Dispose();
-        MonitorService.Dispose();
-        TrayService.Dispose();
-        MouseService.Dispose();
-        IconService.Dispose();
+        _saveDebounce?.Stop();
+        _saveDebounce = null;
+
+        RunningAppService.RunningChanged -= OnRunningChanged;
+        RunningAppService.NonDockedWindowsChanged -= OnNonDockedWindowsChanged;
+        MonitorService.MonitorsChanged -= OnMonitorsChanged;
+        TrayService.ShowHideRequested -= OnTrayShowHideRequested;
+        TrayService.SettingsRequested -= OnTraySettingsRequested;
+        TrayService.LockToggleRequested -= ToggleLock;
+        TrayService.RestartRequested -= Restart;
+        TrayService.ExitRequested -= OnTrayExitRequested;
+        TrayService.AboutRequested -= OnTrayAboutRequested;
+        TrayService.TooltipToggleRequested -= ToggleTooltips;
+        TrayService.TooltipsEnabledProvider = null;
+
+        try { Save(); }
+        finally
+        {
+            DisposeService(RunningAppService, nameof(RunningAppService));
+            DisposeService(MonitorService, nameof(MonitorService));
+            DisposeService(TrayService, nameof(TrayService));
+            DisposeService(MouseService, nameof(MouseService));
+            DisposeService(IconService, nameof(IconService));
+        }
+    }
+
+    private static void DisposeService(IDisposable service, string name)
+    {
+        try { service.Dispose(); }
+        catch (Exception ex) { Logger.Error($"Error disposing {name}", ex); }
     }
 }

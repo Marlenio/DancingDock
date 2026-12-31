@@ -7,7 +7,7 @@ A native Windows dockbar (dock / launcher bar) with glass 3D theming and Gaussia
 icon magnification, inspired by the classic desktop dock concept. Written in C#
 with WPF and raw Win32/Shell/DWM interop — no Electron, no web technologies.
 
-**Version:** 0.4.0.1 · **License:** Apache 2.0 · **Platform:** Windows 10/11 (x64, arm64)
+**Version:** 0.5.0.0 · **License:** Apache 2.0 · **Platform:** Windows 10/11 (x64, arm64)
 
 ## Features
 
@@ -59,8 +59,8 @@ with WPF and raw Win32/Shell/DWM interop — no Electron, no web technologies.
   A low-level mouse hook keeps it responsive even while the dock is hidden.
 - **Multimonitor & DPI aware** — PerMonitorV2 DPI; the dock can live on any
   monitor, on any of the four edges, with start/center/end alignment.
-- **7 widgets** — CPU, RAM, disk, network, digital clock, analog clock and
-  recycle bin, each with its own click/right-click behavior.
+- **8 widgets** — CPU, RAM, disk, network, digital clock, analog clock, recycle
+  bin and GPU, each with its own click/right-click behavior.
 - **Settings window** — six tabs covering appearance, behavior, dock layout,
   themes, widgets and language, with live preview and reset-to-defaults.
 - **Light & dark dialogs** — the *Window theme* option (system / light / dark)
@@ -71,9 +71,9 @@ with WPF and raw Win32/Shell/DWM interop — no Electron, no web technologies.
   double-click to toggle.
 - **IT/EN localization** — full Italian and English UI, switchable at runtime
   or following the system language.
-- **Atomic JSON configuration** — settings are written tmp → backup → move, so a
-  crash can never corrupt your config; a `.bak` copy is kept and used for
-  automatic recovery. Export/import supported.
+- **Atomic JSON configuration** — settings are written tmp → backup → move,
+  reducing the risk of corruption during a crash; a `.bak` copy is kept and used
+  for automatic recovery. Export/import supported.
 - **Logging** — daily rotating log files (2 MB cap) under the config folder.
 - **Single instance** — a named mutex prevents duplicate instances; a `--safe`
   command-line argument resets appearance settings if the dock becomes unusable.
@@ -116,10 +116,11 @@ Output lands in `publish\<Configuration>\<Runtime>\`.
 - **Add items:** drag files/folders/URLs from Explorer onto the dock, or use the
   dock's right-click menu → *Add item*.
 - **Configure an item:** right-click it → *Properties* (name, target, arguments,
-  working directory, custom icon, click behavior, hover/launch effects, size,
-  run-as-admin).
+  working directory, custom icon, click behavior, size, run-as-admin). Hover and
+  launch effects are dock-wide settings under Settings ▸ Animations, not per-item
+  properties.
 - **Reorder:** drag items within the dock.
-- **Widgets:** right-click the dock → *Add widget*, pick one of the seven.
+- **Widgets:** right-click the dock → *Add widget*, pick one of the eight.
 - **Settings:** tray icon → *Settings*, or right-click the dock → *Settings*.
 - **Lock/unlock:** tray menu or dock menu — locking prevents accidental moves.
 - **Safe mode:** start with `DancingDock.exe --safe` to reset appearance settings.

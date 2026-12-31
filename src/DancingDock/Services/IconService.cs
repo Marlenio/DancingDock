@@ -28,7 +28,20 @@ public class IconService : IDisposable
     public const int CacheVersion = 3;
 
     private readonly ConcurrentDictionary<string, BitmapSource> _memoryCache = new();
+    private readonly object _memoryCacheLock = new();
+    private readonly Dictionary<string, long> _memoryCacheLastUsed = new();
+    private readonly Dictionary<string, long> _memoryCacheEntryBytes = new();
+    private long _memoryCacheBytes;
+    private long _memoryCacheClock;
+    private const int MaxMemoryCacheEntries = 128;
+    private const long MaxMemoryCacheBytes = 64L * 1024 * 1024;
+    // Exact keys are tracked per item so invalidation does not have to guess
+    // which timestamp/size/arrow variant was cached.
+    private readonly ConcurrentDictionary<Guid, ConcurrentDictionary<string, byte>> _itemCacheKeys = new();
     private readonly string _cacheDirectory;
+
+    /// <summary>Raised after an item's icon entries are invalidated.</summary>
+    public event Action<DockItem>? ItemInvalidated;
 
     /// <summary>
     /// When false, the shortcut-arrow overlay is not requested from the shell
@@ -76,21 +89,22 @@ public class IconService : IDisposable
     {
         int sizePx = (int)Math.Ceiling(sizeDip * 2); // render at 2x for crisp scaling
         string cacheKey = BuildCacheKey(item, sizePx, ShowShortcutArrows);
+        TrackCacheKey(item.Id, cacheKey);
 
-        if (_memoryCache.TryGetValue(cacheKey, out var cached))
+        if (TryGetMemoryIcon(cacheKey, out var cached))
             return cached;
 
         BitmapSource? fromDisk = LoadFromDiskCache(cacheKey);
         if (fromDisk != null)
         {
-            _memoryCache[cacheKey] = fromDisk;
+            CacheMemoryIcon(cacheKey, fromDisk);
             return fromDisk;
         }
 
         BitmapSource? icon = ExtractIcon(item, sizePx);
         if (icon != null)
         {
-            _memoryCache[cacheKey] = icon;
+            CacheMemoryIcon(cacheKey, icon);
             SaveToDiskCache(cacheKey, icon);
         }
         return icon;
@@ -106,9 +120,11 @@ public class IconService : IDisposable
 
     public static string BuildCacheKey(DockItem item, int sizePx, bool showShortcutArrows)
     {
+        string shellTimestamp = GetPathTimestamp(item.Target);
         string source = !string.IsNullOrEmpty(item.CustomIconPath) && File.Exists(item.CustomIconPath)
-            ? "custom:" + item.CustomIconPath + ":" + File.GetLastWriteTimeUtc(item.CustomIconPath).Ticks
-            : "shell:" + item.Target;
+            ? "custom:" + item.CustomIconPath + ":" + GetPathTimestamp(item.CustomIconPath) +
+              "|shell:" + item.Target + ":" + shellTimestamp
+            : "shell:" + item.Target + ":" + shellTimestamp;
         // The shortcut-arrow option changes the rendered icon, so it must be part
         // of the cache identity (spec §9).
         if (!showShortcutArrows) source += "|noarrow";
@@ -116,10 +132,110 @@ public class IconService : IDisposable
         return $"v{CacheVersion}_{hash}_{sizePx}.png";
     }
 
+    private static string GetPathTimestamp(string path)
+    {
+        try
+        {
+            if (File.Exists(path)) return File.GetLastWriteTimeUtc(path).Ticks.ToString();
+            if (Directory.Exists(path)) return Directory.GetLastWriteTimeUtc(path).Ticks.ToString();
+        }
+        catch (Exception ex)
+        {
+            Logger.Debug($"Icon timestamp unavailable for '{path}': {ex.Message}");
+        }
+        return string.Empty;
+    }
+
     private static string Sha1(string value)
     {
         byte[] bytes = SHA1.HashData(Encoding.UTF8.GetBytes(value));
         return Convert.ToHexString(bytes).ToLowerInvariant();
+    }
+
+    private void TrackCacheKey(Guid itemId, string key)
+    {
+        var keys = _itemCacheKeys.GetOrAdd(itemId, _ => new ConcurrentDictionary<string, byte>());
+        keys.TryAdd(key, 0);
+    }
+
+    private static long EstimateMemoryBytes(BitmapSource image)
+    {
+        long bytesPerPixel = Math.Max(1, image.Format.BitsPerPixel / 8);
+        return (long)image.PixelWidth * image.PixelHeight * bytesPerPixel;
+    }
+
+    private bool TryGetMemoryIcon(string key, out BitmapSource? image)
+    {
+        lock (_memoryCacheLock)
+        {
+            if (!_memoryCache.TryGetValue(key, out image)) return false;
+            if (_memoryCacheLastUsed.ContainsKey(key))
+                _memoryCacheLastUsed[key] = ++_memoryCacheClock;
+            return true;
+        }
+    }
+
+    private void CacheMemoryIcon(string key, BitmapSource image)
+    {
+        long entryBytes = EstimateMemoryBytes(image);
+        if (entryBytes > MaxMemoryCacheBytes) return;
+
+        lock (_memoryCacheLock)
+        {
+            if (_memoryCache.TryGetValue(key, out var previous))
+            {
+                _memoryCacheBytes -= _memoryCacheEntryBytes.TryGetValue(key, out long oldBytes)
+                    ? oldBytes
+                    : EstimateMemoryBytes(previous);
+            }
+            _memoryCache[key] = image;
+            _memoryCacheEntryBytes[key] = entryBytes;
+            _memoryCacheLastUsed[key] = ++_memoryCacheClock;
+            _memoryCacheBytes += entryBytes;
+
+            while (_memoryCache.Count > MaxMemoryCacheEntries || _memoryCacheBytes > MaxMemoryCacheBytes)
+            {
+                string? oldest = _memoryCacheLastUsed
+                    .OrderBy(pair => pair.Value)
+                    .Select(pair => pair.Key)
+                    .FirstOrDefault();
+                if (oldest == null) break;
+                if (_memoryCache.TryRemove(oldest, out var removed))
+                {
+                    _memoryCacheBytes -= _memoryCacheEntryBytes.TryGetValue(oldest, out long bytes)
+                        ? bytes
+                        : EstimateMemoryBytes(removed);
+                }
+                _memoryCacheEntryBytes.Remove(oldest);
+                _memoryCacheLastUsed.Remove(oldest);
+            }
+        }
+    }
+
+    private void RemoveMemoryCacheEntry(string key)
+    {
+        lock (_memoryCacheLock)
+        {
+            if (_memoryCache.TryRemove(key, out var removed))
+            {
+                _memoryCacheBytes -= _memoryCacheEntryBytes.TryGetValue(key, out long bytes)
+                    ? bytes
+                    : EstimateMemoryBytes(removed);
+            }
+            _memoryCacheEntryBytes.Remove(key);
+            _memoryCacheLastUsed.Remove(key);
+        }
+    }
+
+    private void ClearMemoryCache()
+    {
+        lock (_memoryCacheLock)
+        {
+            _memoryCache.Clear();
+            _memoryCacheLastUsed.Clear();
+            _memoryCacheEntryBytes.Clear();
+            _memoryCacheBytes = 0;
+        }
     }
 
     private BitmapSource? ExtractIcon(DockItem item, int sizePx)
@@ -218,33 +334,38 @@ public class IconService : IDisposable
     /// </summary>
     private static BitmapSource? GetShellIconHighRes(string path, int sizePx)
     {
+        NativeMethods.IShellItemImageFactory? factory = null;
+        IntPtr hbm = IntPtr.Zero;
         try
         {
             Guid iid = typeof(NativeMethods.IShellItemImageFactory).GUID;
-            NativeMethods.SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out var factory);
+            NativeMethods.SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out factory);
             if (factory == null) return null;
 
             int extractSize = Math.Max(sizePx, MinFactoryExtractSize);
-            if (factory.GetImage(new NativeMethods.SIZE(extractSize, extractSize), NativeMethods.SHIL_JUMBO, out IntPtr hbm) != 0
-                || hbm == IntPtr.Zero)
-                return null;
+            int hr = factory.GetImage(new NativeMethods.SIZE(extractSize, extractSize), NativeMethods.SHIL_JUMBO, out hbm);
+            if (hr != 0 || hbm == IntPtr.Zero) return null;
 
-            try
-            {
-                var source = Imaging.CreateBitmapSourceFromHBitmap(
-                    hbm, IntPtr.Zero, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
-                source.Freeze();
-                return source;
-            }
-            finally
-            {
-                NativeMethods.DeleteObject(hbm);
-            }
+            var source = Imaging.CreateBitmapSourceFromHBitmap(
+                hbm, IntPtr.Zero, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+            source.Freeze();
+            return source;
         }
         catch (Exception ex)
         {
             Logger.Debug($"High-res icon extraction failed for {path}: {ex.Message}");
             return null;
+        }
+        finally
+        {
+            try
+            {
+                if (hbm != IntPtr.Zero) NativeMethods.DeleteObject(hbm);
+            }
+            finally
+            {
+                if (factory != null) Marshal.ReleaseComObject(factory);
+            }
         }
     }
 
@@ -293,11 +414,12 @@ public class IconService : IDisposable
 
             var info = new NativeMethods.SHFILEINFO();
             IntPtr result = NativeMethods.SHGetFileInfo(path, 0, ref info, (uint)Marshal.SizeOf<NativeMethods.SHFILEINFO>(), flags);
-            if (result == IntPtr.Zero || info.hIcon == IntPtr.Zero)
+            if (info.hIcon == IntPtr.Zero)
                 return null;
 
             try
             {
+                if (result == IntPtr.Zero) return null;
                 var source = Imaging.CreateBitmapSourceFromHIcon(
                     info.hIcon, Int32Rect.Empty, BitmapSizeOptions.FromWidthAndHeight(sizePx, sizePx));
                 source.Freeze();
@@ -353,11 +475,12 @@ public class IconService : IDisposable
 
     public void InvalidateItem(DockItem item)
     {
-        foreach (var key in _memoryCache.Keys.ToList())
+        if (_itemCacheKeys.TryGetValue(item.Id, out var keys))
         {
-            if (key.Contains(Sha1("shell:" + item.Target)) || key.Contains(Sha1("custom:" + item.CustomIconPath)))
+            foreach (var key in keys.Keys.ToList())
             {
-                _memoryCache.TryRemove(key, out _);
+                RemoveMemoryCacheEntry(key);
+                keys.TryRemove(key, out _);
                 try
                 {
                     string path = Path.Combine(_cacheDirectory, key);
@@ -365,12 +488,19 @@ public class IconService : IDisposable
                 }
                 catch { /* ignore */ }
             }
+            _itemCacheKeys.TryRemove(item.Id, out _);
         }
+
+        // WidgetVisual owns a separate custom-icon/reflection cache in
+        // Widgets/Widgets.cs. Subscribers can clear that cache for this item.
+        try { ItemInvalidated?.Invoke(item); }
+        catch (Exception ex) { Logger.Error("Item icon invalidation handler failed", ex); }
     }
 
     public void ClearCache()
     {
-        _memoryCache.Clear();
+        ClearMemoryCache();
+        _itemCacheKeys.Clear();
         try
         {
             foreach (var file in Directory.GetFiles(_cacheDirectory, "*.png"))
@@ -384,6 +514,7 @@ public class IconService : IDisposable
 
     public void Dispose()
     {
-        _memoryCache.Clear();
+        ClearMemoryCache();
+        _itemCacheKeys.Clear();
     }
 }

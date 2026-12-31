@@ -36,6 +36,21 @@ public static class AppLauncher
             bool isUrl = target.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
                       || target.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
                       || target.StartsWith("www.", StringComparison.OrdinalIgnoreCase);
+            bool isFolder = item.Kind == DockItemType.Folder || Directory.Exists(target);
+            bool isAssociatedFile = item.Kind == DockItemType.Document
+                     || (File.Exists(target) && !target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                     && !target.EndsWith(".bat", StringComparison.OrdinalIgnoreCase)
+                     && !target.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)
+                     && !target.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase));
+            bool shellAssociated = isFolder || isAssociatedFile;
+
+            // Shell associations and URLs do not reliably accept arbitrary
+            // parameters, including when the runas verb is requested.
+            if (!string.IsNullOrEmpty(arguments) && (isUrl || shellAssociated))
+            {
+                Logger.Warn($"Arguments are not supported for shell target '{target}'.");
+                return false;
+            }
 
             if (isUrl)
             {
@@ -45,16 +60,12 @@ public static class AppLauncher
             }
             else if (item.RunAsAdmin)
             {
-                // Standard Windows UAC mechanism.
+                // Standard Windows UAC mechanism; ShellExecute supports parameters here.
                 psi.FileName = target;
                 psi.Verb = "runas";
                 if (!string.IsNullOrEmpty(arguments)) psi.Arguments = arguments;
             }
-            else if (item.Kind == DockItemType.Folder || item.Kind == DockItemType.Document
-                     || (File.Exists(target) && !target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
-                     && !target.EndsWith(".bat", StringComparison.OrdinalIgnoreCase)
-                     && !target.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)
-                     && !target.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase)))
+            else if (shellAssociated)
             {
                 // Open with the default associated application.
                 psi.FileName = target;
@@ -65,9 +76,9 @@ public static class AppLauncher
                 if (!string.IsNullOrEmpty(arguments)) psi.Arguments = arguments;
             }
 
-            Process? process = Process.Start(psi);
-            Logger.Info($"Launched '{item.Name}' -> {target}");
-            return process != null || isUrl;
+            // With UseShellExecute=true a successful shell launch can return a
+            // null Process. No exception is success; dispose any Process returned.
+            return StartShell(psi, item.Name, target);
         }
         catch (Exception ex)
         {
@@ -84,19 +95,33 @@ public static class AppLauncher
             string target = ExpandPath(item.Target);
             if (Directory.Exists(target))
             {
-                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{target}\"") { UseShellExecute = true });
+                return StartShell(new ProcessStartInfo("explorer.exe", $"\"{target}\"") { UseShellExecute = true }, item.Name, target);
             }
             else if (File.Exists(target))
             {
-                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{target}\"") { UseShellExecute = true });
+                return StartShell(new ProcessStartInfo("explorer.exe", $"/select,\"{target}\"") { UseShellExecute = true }, item.Name, target);
             }
             else return false;
-            return true;
         }
         catch (Exception ex)
         {
             Logger.Error($"OpenFolder failed: {ex.Message}");
             return false;
+        }
+    }
+
+    private static bool StartShell(ProcessStartInfo psi, string name, string target)
+    {
+        Process? process = Process.Start(psi);
+        try
+        {
+            Logger.Info($"Launched '{name}' -> {target}");
+            // ShellExecute can succeed without returning a Process object.
+            return true;
+        }
+        finally
+        {
+            process?.Dispose();
         }
     }
 
@@ -121,6 +146,10 @@ public static class AppLauncher
             target.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
             target.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
             return DockItemType.Url;
+
+        // Extensionless directories must remain folders, including when
+        // CreateItemFromPath calls this classifier without an explicit kind.
+        if (Directory.Exists(ExpandPath(target))) return DockItemType.Folder;
 
         string ext = Path.GetExtension(target).ToLowerInvariant();
         return ext switch

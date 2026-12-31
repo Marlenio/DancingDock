@@ -67,10 +67,13 @@ public static class Program
         rtb.Render(visual);
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(rtb));
-        using var fs = File.Create(outPath);
+        string fullOutPath = Path.GetFullPath(outPath);
+        string? parentDirectory = Path.GetDirectoryName(fullOutPath);
+        if (!string.IsNullOrEmpty(parentDirectory)) Directory.CreateDirectory(parentDirectory);
+        using var fs = File.Create(fullOutPath);
         encoder.Save(fs);
 
-        Console.WriteLine("Wrote " + Path.GetFullPath(outPath));
+        Console.WriteLine("Wrote " + fullOutPath);
         return 0;
     }
 

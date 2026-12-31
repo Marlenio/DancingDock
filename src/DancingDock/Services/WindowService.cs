@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using DancingDock.Interop;
 
@@ -13,9 +14,9 @@ public static class WindowService
     {
         try
         {
-            long exStyle = NativeMethods.GetWindowLongPtr(hWnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+            long exStyle = GetWindowStyle(hWnd);
             exStyle |= NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE;
-            NativeMethods.SetWindowLongPtr(hWnd, NativeMethods.GWL_EXSTYLE, new IntPtr(exStyle));
+            SetWindowStyle(hWnd, NativeMethods.GWL_EXSTYLE, exStyle);
         }
         catch (Exception ex)
         {
@@ -27,10 +28,11 @@ public static class WindowService
     {
         try
         {
-            NativeMethods.SetWindowPos(hWnd,
+            if (!NativeMethods.SetWindowPos(hWnd,
                 topmost ? NativeMethods.HWND_TOPMOST : NativeMethods.HWND_NOTOPMOST,
                 0, 0, 0, 0,
-                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "SetWindowPos failed");
         }
         catch (Exception ex)
         {
@@ -49,17 +51,30 @@ public static class WindowService
     public static IntPtr BeginMenuInput(IntPtr hWnd)
     {
         if (hWnd == IntPtr.Zero) return IntPtr.Zero;
+        long originalExStyle = 0;
+        bool styleChangeAttempted = false;
+        bool keepMenuStyle = false;
         try
         {
             IntPtr foreground = NativeMethods.GetForegroundWindow();
-            long exStyle = NativeMethods.GetWindowLongPtr(hWnd, NativeMethods.GWL_EXSTYLE).ToInt64();
-            NativeMethods.SetWindowLongPtr(hWnd, NativeMethods.GWL_EXSTYLE, new IntPtr(exStyle & ~NativeMethods.WS_EX_NOACTIVATE));
+            originalExStyle = GetWindowStyle(hWnd);
+            styleChangeAttempted = true;
+            SetWindowStyle(hWnd, NativeMethods.GWL_EXSTYLE, originalExStyle & ~NativeMethods.WS_EX_NOACTIVATE);
+            keepMenuStyle = true;
             return foreground;
         }
         catch (Exception ex)
         {
             Logger.Error("Failed to let the dock window take focus for the menu", ex);
             return IntPtr.Zero;
+        }
+        finally
+        {
+            if (styleChangeAttempted && !keepMenuStyle)
+            {
+                try { SetWindowStyle(hWnd, NativeMethods.GWL_EXSTYLE, originalExStyle); }
+                catch (Exception ex) { Logger.Error("Failed to restore the overlay window style", ex); }
+            }
         }
     }
 
@@ -69,14 +84,25 @@ public static class WindowService
         if (hWnd == IntPtr.Zero) return;
         try
         {
-            long exStyle = NativeMethods.GetWindowLongPtr(hWnd, NativeMethods.GWL_EXSTYLE).ToInt64();
-            NativeMethods.SetWindowLongPtr(hWnd, NativeMethods.GWL_EXSTYLE, new IntPtr(exStyle | NativeMethods.WS_EX_NOACTIVATE));
-            if (foreground != IntPtr.Zero && foreground != hWnd)
-                NativeMethods.SetForegroundWindow(foreground);
+            if (foreground != IntPtr.Zero && foreground != hWnd &&
+                !NativeMethods.SetForegroundWindow(foreground))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "SetForegroundWindow failed");
         }
         catch (Exception ex)
         {
-            Logger.Error("Failed to restore the overlay window style", ex);
+            Logger.Error("Failed to restore the foreground window", ex);
+        }
+        finally
+        {
+            try
+            {
+                long exStyle = GetWindowStyle(hWnd);
+                SetWindowStyle(hWnd, NativeMethods.GWL_EXSTYLE, exStyle | NativeMethods.WS_EX_NOACTIVATE);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("Failed to restore the overlay window style", ex);
+            }
         }
     }
 
@@ -92,14 +118,34 @@ public static class WindowService
         if (hWnd == IntPtr.Zero) return;
         try
         {
-            NativeMethods.SetWindowPos(hWnd, aboveTopmost ? NativeMethods.HWND_TOPMOST : NativeMethods.HWND_TOP,
+            if (!NativeMethods.SetWindowPos(hWnd, aboveTopmost ? NativeMethods.HWND_TOPMOST : NativeMethods.HWND_TOP,
                 0, 0, 0, 0,
-                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "SetWindowPos failed");
         }
         catch (Exception ex)
         {
             Logger.Error("Failed to raise dock window", ex);
         }
+    }
+
+    private static long GetWindowStyle(IntPtr hWnd)
+    {
+        NativeMethods.SetLastError(0);
+        IntPtr value = NativeMethods.GetWindowLongPtr(hWnd, NativeMethods.GWL_EXSTYLE);
+        int error = Marshal.GetLastWin32Error();
+        if (value == IntPtr.Zero && error != 0)
+            throw new Win32Exception(error, "GetWindowLongPtr failed");
+        return value.ToInt64();
+    }
+
+    private static void SetWindowStyle(IntPtr hWnd, int index, long value)
+    {
+        NativeMethods.SetLastError(0);
+        IntPtr previous = NativeMethods.SetWindowLongPtr(hWnd, index, new IntPtr(value));
+        int error = Marshal.GetLastWin32Error();
+        if (previous == IntPtr.Zero && error != 0)
+            throw new Win32Exception(error, "SetWindowLongPtr failed");
     }
 
     /// <summary>

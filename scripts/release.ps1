@@ -21,7 +21,7 @@
 
     Before running it, bump the version in three places: DancingDock.csproj
     (Version / FileVersion / AssemblyVersion), README.md and CHANGELOG.md - and write
-    docs/release-notes/<version>.md, otherwise the release goes out without notes.
+    docs/release-notes/<version>.md. The script stops if the notes file is missing.
 
 .EXAMPLE
     pwsh -File scripts/release.ps1
@@ -30,6 +30,7 @@
 [CmdletBinding()]
 param(
     [string]$Configuration = 'Release',
+    [ValidateSet('win-x64')]
     [string]$Rid = 'win-x64',
     [switch]$SkipTests
 )
@@ -47,11 +48,53 @@ $version = @($projectXml.Project.PropertyGroup | ForEach-Object { $_.Version }) 
     Where-Object { $_ } | Select-Object -First 1
 if (-not $version) { throw "No <Version> found in $project" }
 
+$notesSource = Join-Path $root "docs/release-notes/$version.md"
+$notesTarget = Join-Path $dist "release-notes-$version.md"
+if (-not (Test-Path $notesSource -PathType Leaf)) {
+    throw "Release notes not found: $notesSource"
+}
+
 Write-Host "DancingDock $version ($Rid, $Configuration)" -ForegroundColor Cyan
 
-# The running dock locks its own exe, and the publish step would fail on the copy.
-Get-Process DancingDock -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Seconds 2
+# Stop only instances launched from this repository; leave unrelated processes
+# with the same name alone. Then wait for the named single-instance mutex rather
+# than relying on a fixed sleep to release the executable lock.
+$rootPrefix = [System.IO.Path]::GetFullPath($root) + '\'
+$appProcesses = Get-Process DancingDock -ErrorAction SilentlyContinue | Where-Object {
+    try {
+        $path = $_.MainModule.FileName
+        $path -and $path.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)
+    } catch { $false }
+}
+foreach ($process in $appProcesses) {
+    try {
+        Stop-Process -Id $process.Id -Force
+        if (-not $process.WaitForExit(10000)) {
+            throw "DancingDock process $($process.Id) did not exit within 10 seconds."
+        }
+    } finally {
+        $process.Dispose()
+    }
+}
+
+$mutex = $null
+$lockAcquired = $false
+try {
+    $mutex = [System.Threading.Mutex]::OpenExisting('DancingDock.SingleInstance')
+    try {
+        $lockAcquired = $mutex.WaitOne([TimeSpan]::FromSeconds(10))
+    } catch [System.Threading.AbandonedMutexException] {
+        $lockAcquired = $true
+    }
+    if (-not $lockAcquired) {
+        throw 'DancingDock single-instance lock is still held; close the application and retry.'
+    }
+} catch [System.Threading.WaitHandleCannotBeOpenedException] {
+    # No existing mutex means that no running instance holds it.
+} finally {
+    if ($lockAcquired) { $mutex.ReleaseMutex() }
+    if ($mutex) { $mutex.Dispose() }
+}
 
 if (-not $SkipTests) {
     Write-Host '  tests' -ForegroundColor DarkGray
@@ -101,18 +144,14 @@ foreach ($package in $packages) {
 }
 
 # The release text is versioned in the repository; dist/ is not, so copy it next to
-# the archives and hand that path to 'gh release create --notes-file'.
-$notesSource = Join-Path $root "docs/release-notes/$version.md"
-$notesTarget = Join-Path $dist "release-notes-$version.md"
-if (Test-Path $notesSource) {
-    Copy-Item $notesSource $notesTarget -Force
-    Write-Host "  notes: release-notes-$version.md" -ForegroundColor DarkGray
-} else {
-    Write-Warning "No docs/release-notes/$version.md - the GitHub release would have no description."
-}
+# the archives and hand that root-based path to 'gh release create --notes-file'.
+Copy-Item $notesSource $notesTarget -Force
+Write-Host "  notes: release-notes-$version.md" -ForegroundColor DarkGray
 
 Write-Host "Packaged in $dist" -ForegroundColor Cyan
 $zipFull = "DancingDock${version}_Windows_x64.zip"
 $zipSlim = "DancingDock${version}_Windows_x64_no_runtime.zip"
-$command = 'gh release create v{0} dist\{1} dist\{2} --title "DancingDock {0}" --notes-file dist\release-notes-{0}.md'
-Write-Host ($command -f $version, $zipFull, $zipSlim) -ForegroundColor Yellow
+$zipFullPath = Join-Path $dist $zipFull
+$zipSlimPath = Join-Path $dist $zipSlim
+$command = 'gh release create v{0} "{1}" "{2}" --title "DancingDock {0}" --notes-file "{3}"'
+Write-Host ($command -f $version, $zipFullPath, $zipSlimPath, $notesTarget) -ForegroundColor Yellow

@@ -18,7 +18,7 @@ public record RunningAppInfo(bool IsRunning, int WindowCount, IntPtr FirstWindow
 public class RunningAppService : IDisposable
 {
     private readonly ConcurrentDictionary<uint, string> _pidPathCache = new();
-    private readonly ConcurrentDictionary<uint, string> _pidAumidCache = new();
+    private readonly ConcurrentDictionary<IntPtr, string> _windowAumidCache = new();
     private System.Windows.Threading.DispatcherTimer? _timer;
     private List<WindowEntry> _lastScan = new();
 
@@ -63,7 +63,7 @@ public class RunningAppService : IDisposable
             // wrong window. Rebuild the caches every scan; the window
             // enumeration dominates the cost, so this is not measurable.
             _pidPathCache.Clear();
-            _pidAumidCache.Clear();
+            _windowAumidCache.Clear();
 
             var entries = new List<WindowEntry>();
 
@@ -75,11 +75,13 @@ public class RunningAppService : IDisposable
                     if (NativeMethods.IsIconic(hWnd)) return true;
 
                     int len = NativeMethods.GetWindowTextLength(hWnd);
-                    if (len == 0) return true;
-
-                    var sb = new StringBuilder(len + 1);
-                    NativeMethods.GetWindowText(hWnd, sb, sb.Capacity);
-                    string title = sb.ToString();
+                    string title = string.Empty;
+                    if (len > 0)
+                    {
+                        var sb = new StringBuilder(len + 1);
+                        NativeMethods.GetWindowText(hWnd, sb, sb.Capacity);
+                        title = sb.ToString();
+                    }
 
                     // Skip tool windows / our own windows
                     long exStyle = NativeMethods.GetWindowLongPtr(hWnd, NativeMethods.GWL_EXSTYLE).ToInt64();
@@ -149,11 +151,17 @@ public class RunningAppService : IDisposable
 
     private static bool Matches(DockItem item, WindowEntry entry)
     {
-        if (!string.IsNullOrEmpty(item.AppUserModelId) &&
-            !string.IsNullOrEmpty(entry.AppUserModelId) &&
-            string.Equals(item.AppUserModelId, entry.AppUserModelId, StringComparison.OrdinalIgnoreCase))
-            return true;
+        if (!string.IsNullOrWhiteSpace(item.AppUserModelId) &&
+            !string.IsNullOrWhiteSpace(entry.AppUserModelId))
+        {
+            // Two present but different AUMIDs identify different applications;
+            // never let the executable-path fallback override that mismatch.
+            if (string.Equals(item.AppUserModelId, entry.AppUserModelId, StringComparison.OrdinalIgnoreCase))
+                return true;
+            return false;
+        }
 
+        // Path matching is a fallback only when at least one AUMID is missing.
         if (!string.IsNullOrEmpty(item.Target) && !string.IsNullOrEmpty(entry.ProcessPath))
         {
             string target = AppLauncher.ExpandPath(item.Target);
@@ -209,8 +217,9 @@ public class RunningAppService : IDisposable
 
     private string GetAppUserModelId(IntPtr hWnd)
     {
-        NativeMethods.GetWindowThreadProcessId(hWnd, out uint pid);
-        return _pidAumidCache.GetOrAdd(pid, _ => GetAppUserModelIdNative(hWnd));
+        // AUMIDs are window/property-store specific; one PID can own several
+        // windows with different property stores.
+        return _windowAumidCache.GetOrAdd(hWnd, _ => GetAppUserModelIdNative(hWnd));
     }
 
     private static string GetAppUserModelIdNative(IntPtr hWnd)
@@ -219,8 +228,14 @@ public class RunningAppService : IDisposable
         {
             Guid iid = typeof(IPropertyStoreInterop).GUID;
             NativeMethods.SHGetPropertyStoreForWindow(hWnd, ref iid, out object storeObj);
-            if (storeObj is not IPropertyStoreInterop store) return string.Empty;
+            if (storeObj is not IPropertyStoreInterop store)
+            {
+                if (storeObj != null) Marshal.ReleaseComObject(storeObj);
+                return string.Empty;
+            }
 
+            IntPtr pvBuffer = IntPtr.Zero;
+            bool pvInitialized = false;
             try
             {
                 var key = new NativeMethods.PROPERTYKEY
@@ -228,14 +243,44 @@ public class RunningAppService : IDisposable
                     fmtid = NativeMethods.PKEY_AppUserModel_ID,
                     pid = 5
                 };
-                if (store.GetValue(ref key, out var pv) == 0 && pv.vt == 30 /* VT_LPWSTR */ && pv.pwszVal != IntPtr.Zero)
+
+                // Use the native layout rather than a managed pointer-sized
+                // approximation. The sequential PROPVARIANT supplies the correct
+                // size and value-union offset on both x86 and x64.
+                int pvSize = Marshal.SizeOf<NativeMethods.PROPVARIANT>();
+                int valueOffset = (int)Marshal.OffsetOf<NativeMethods.PROPVARIANT>(
+                    nameof(NativeMethods.PROPVARIANT.pwszVal));
+                pvBuffer = Marshal.AllocHGlobal(pvSize);
+                Marshal.Copy(new byte[pvSize], 0, pvBuffer, pvSize);
+                Marshal.WriteInt16(pvBuffer, 0, (short)NativeMethods.VT_EMPTY);
+                pvInitialized = true;
+
+                int hr = store.GetValue(ref key, pvBuffer);
+                ushort vt = (ushort)Marshal.ReadInt16(pvBuffer, 0);
+                if (hr == 0 && vt == NativeMethods.VT_LPWSTR)
                 {
-                    return Marshal.PtrToStringUni(pv.pwszVal) ?? string.Empty;
+                    IntPtr value = Marshal.ReadIntPtr(pvBuffer, valueOffset);
+                    if (value != IntPtr.Zero)
+                        return Marshal.PtrToStringUni(value) ?? string.Empty;
                 }
             }
             finally
             {
-                Marshal.ReleaseComObject(store);
+                try
+                {
+                    if (pvBuffer != IntPtr.Zero && pvInitialized)
+                    {
+                        int clearHr = NativeMethods.PropVariantClear(pvBuffer);
+                        if (clearHr != 0)
+                            Logger.Warn($"PropVariantClear failed (HRESULT 0x{clearHr:X8}).");
+                    }
+                }
+                finally
+                {
+                    if (pvBuffer != IntPtr.Zero) Marshal.FreeHGlobal(pvBuffer);
+                    // Clear the variant before releasing its property store.
+                    Marshal.ReleaseComObject(store);
+                }
             }
         }
         catch
@@ -254,7 +299,12 @@ public class RunningAppService : IDisposable
 
         if (NativeMethods.IsIconic(match.Handle))
             NativeMethods.ShowWindow(match.Handle, NativeMethods.SW_RESTORE);
-        NativeMethods.SetForegroundWindow(match.Handle);
+        if (!NativeMethods.SetForegroundWindow(match.Handle))
+        {
+            int error = Marshal.GetLastWin32Error();
+            Logger.Warn($"SetForegroundWindow failed for HWND {match.Handle} (Win32 error {error}).");
+            return false;
+        }
         return true;
     }
 
@@ -269,7 +319,7 @@ public class RunningAppService : IDisposable
     {
         Stop();
         _pidPathCache.Clear();
-        _pidAumidCache.Clear();
+        _windowAumidCache.Clear();
     }
 }
 
@@ -283,7 +333,7 @@ public interface IPropertyStoreInterop
     [PreserveSig]
     int GetAt(uint i, out NativeMethods.PROPERTYKEY pkey);
     [PreserveSig]
-    int GetValue(ref NativeMethods.PROPERTYKEY pkey, out NativeMethods.PROPVARIANT pv);
+    int GetValue(ref NativeMethods.PROPERTYKEY pkey, IntPtr pv);
     [PreserveSig]
     int SetValue(ref NativeMethods.PROPERTYKEY pkey, ref NativeMethods.PROPVARIANT pv);
     [PreserveSig]

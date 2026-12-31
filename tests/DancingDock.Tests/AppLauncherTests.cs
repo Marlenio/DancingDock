@@ -67,4 +67,17 @@ public class AppLauncherTests
         Assert.Equal("", AppLauncher.ExpandPath(""));
         Assert.Null(AppLauncher.ExpandPath(null!));
     }
+
+    [Fact]
+    public void Launch_MissingExecutable_ReturnsFalse()
+    {
+        var item = new DockItem
+        {
+            Name = "Missing",
+            Target = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                Guid.NewGuid().ToString("N"), "missing.exe")
+        };
+
+        Assert.False(AppLauncher.Launch(item));
+    }
 }

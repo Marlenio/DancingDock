@@ -81,7 +81,10 @@ public class ShapeGeometryBuilderTests
         // ends are clamped to half the smaller side, never beyond the rect.
         var rect = new BarGeometryCalculator.BarRect(0, 0, 200, 60);
         var drawing = ShapeGeometryBuilder.Build(Input(DockShape.Capsule, rect));
-        var bounds = drawing.Layers[0].Geometry.Bounds;
+        var geometry = Assert.IsType<System.Windows.Media.RectangleGeometry>(drawing.Layers[0].Geometry);
+        Assert.Equal(30, geometry.RadiusX, 3);
+        Assert.Equal(30, geometry.RadiusY, 3);
+        var bounds = geometry.Bounds;
         Assert.Equal(0, bounds.X, 3);
         Assert.Equal(200, bounds.Width, 3);
         Assert.Equal(60, bounds.Height, 3);
@@ -92,7 +95,45 @@ public class ShapeGeometryBuilderTests
     {
         var rect = new BarGeometryCalculator.BarRect(5, 5, 100, 40);
         var drawing = ShapeGeometryBuilder.Build(Input(DockShape.Chamfered, rect));
-        var bounds = drawing.Layers[0].Geometry.Bounds;
+        var geometry = drawing.Layers[0].Geometry;
+        var path = geometry.GetFlattenedPathGeometry();
+        var figure = Assert.Single(path.Figures);
+        Assert.Equal(new System.Windows.Point(17, 5), figure.StartPoint);
+        var vertices = new List<System.Windows.Point>();
+        foreach (var segment in figure.Segments)
+        {
+            switch (segment)
+            {
+                case System.Windows.Media.LineSegment line:
+                    vertices.Add(line.Point);
+                    break;
+                case System.Windows.Media.PolyLineSegment poly:
+                    vertices.AddRange(poly.Points);
+                    break;
+                default:
+                    throw new InvalidOperationException(
+                        $"Unexpected chamfer segment type: {segment.GetType().Name}");
+            }
+        }
+
+        Assert.True(figure.IsClosed);
+        if (vertices.Count == 0 || vertices[^1] != figure.StartPoint)
+            vertices.Add(figure.StartPoint);
+
+        var expected = new[]
+        {
+            new System.Windows.Point(93, 5),
+            new System.Windows.Point(105, 17),
+            new System.Windows.Point(105, 33),
+            new System.Windows.Point(93, 45),
+            new System.Windows.Point(17, 45),
+            new System.Windows.Point(5, 33),
+            new System.Windows.Point(5, 17),
+            new System.Windows.Point(17, 5),
+        };
+        Assert.Equal(expected, vertices);
+
+        var bounds = geometry.Bounds;
         Assert.InRange(bounds.X, 5, 17); // chamfer cuts the corner
         Assert.InRange(bounds.Right, 100, 105);
         Assert.InRange(bounds.Height, 28, 40);

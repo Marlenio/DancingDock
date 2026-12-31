@@ -25,7 +25,14 @@ public static class MagnificationEngine
     /// </summary>
     public static double Influence(double distance, double radius, MagnificationCurve curve)
     {
-        if (radius <= 0 || distance >= radius) return 0.0;
+        if (double.IsNaN(distance) || double.IsInfinity(distance) ||
+            double.IsNaN(radius) || double.IsInfinity(radius) || radius <= 0)
+            return 0.0;
+
+        // Distances are magnitudes. Treat a negative value as its absolute
+        // value rather than allowing Smoothstep to produce a weight above 1.
+        distance = Math.Abs(distance);
+        if (distance >= radius) return 0.0;
         double t = distance / radius;
         return curve switch
         {
@@ -46,8 +53,10 @@ public static class MagnificationEngine
         double activation,
         MagnificationCurve curve)
     {
-        if (radius <= 0 || maxScale <= 1.0) return 1.0;
-        double a = Math.Clamp(activation, 0.0, 1.0);
+        if (double.IsNaN(radius) || double.IsInfinity(radius) || radius <= 0 ||
+            double.IsNaN(maxScale) || double.IsInfinity(maxScale) || maxScale <= 1.0)
+            return 1.0;
+        double a = double.IsNaN(activation) ? 0.0 : Math.Clamp(activation, 0.0, 1.0);
         return 1.0 + a * (maxScale - 1.0) * Influence(distance, radius, curve);
     }
 
@@ -58,9 +67,26 @@ public static class MagnificationEngine
     /// </summary>
     public static double Smooth(double current, double target, double dtSeconds, double timeConstantSeconds)
     {
+        // A wall-clock adjustment must never run the animation backwards.
+        if (double.IsNaN(dtSeconds) || dtSeconds <= 0) return current;
+        if (double.IsPositiveInfinity(dtSeconds)) return target;
+        if (double.IsNaN(timeConstantSeconds)) return current;
+        if (double.IsPositiveInfinity(timeConstantSeconds)) return current;
         if (timeConstantSeconds <= 0) return target;
         double alpha = 1.0 - Math.Exp(-dtSeconds / timeConstantSeconds);
         return current + (target - current) * alpha;
+    }
+
+    /// <summary>
+    /// Converts a pair of <see cref="System.Diagnostics.Stopwatch"/> timestamps
+    /// to a nonnegative elapsed time in seconds. This is the timing primitive
+    /// callers should use instead of subtracting DateTime.UtcNow values.
+    /// </summary>
+    public static double MonotonicElapsedSeconds(long startTimestamp, long endTimestamp)
+    {
+        if (endTimestamp <= startTimestamp) return 0;
+        double ticks = (double)endTimestamp - startTimestamp;
+        return ticks / System.Diagnostics.Stopwatch.Frequency;
     }
 
     /// <summary>

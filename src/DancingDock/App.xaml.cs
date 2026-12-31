@@ -16,18 +16,39 @@ public partial class App : Application
     private const string MutexName = "DancingDock.SingleInstance";
 
     private Mutex? _mutex;
+    private bool _mutexHeld;
+    private bool _shuttingDown;
     private MainViewModel? _viewModel;
     private DockWindow? _dockWindow;
+    private readonly List<System.Windows.Threading.DispatcherTimer> _debugTimers = new();
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
 
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
 
-        // Single instance guard.
+        // Single instance guard. A restart replacement waits for the old
+        // instance to release the mutex instead of immediately quitting.
+        bool restartHandoff = e.Args.Contains("--restart-handoff", StringComparer.OrdinalIgnoreCase);
         _mutex = new Mutex(true, MutexName, out bool createdNew);
+        if (!createdNew && restartHandoff)
+        {
+            try
+            {
+                // The old instance releases the mutex immediately before its
+                // exit request. Waiting avoids a timeout race where both
+                // instances exit and no replacement remains.
+                if (_mutex.WaitOne()) createdNew = true;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("Restart hand-off wait failed", ex);
+            }
+        }
+        _mutexHeld = createdNew;
         if (!createdNew)
         {
             MessageBox.Show(
@@ -57,7 +78,7 @@ public partial class App : Application
             return;
         }
 
-        _viewModel.ExitRequested += () => Dispatcher.BeginInvoke(() => Shutdown());
+        _viewModel.ExitRequested += OnExitRequested;
 
         // Window palette (Settings, item properties, dialogs) is resolved once at
         // startup, before any window is created; the Settings window re-applies it
@@ -87,7 +108,7 @@ public partial class App : Application
                 timer.Stop();
                 _dockWindow.DebugShowTooltip(idx);
             };
-            timer.Start();
+            StartDebugTimer(timer);
         }
 
         // Debug/verification hook: --debug-settings opens the Settings window a
@@ -105,7 +126,7 @@ public partial class App : Application
                 timer.Stop();
                 _dockWindow?.DebugOpenSettings();
             };
-            timer.Start();
+            StartDebugTimer(timer);
         }
 
         // Debug/verification hook: --debug-traymenu pops the notification-area menu
@@ -122,7 +143,7 @@ public partial class App : Application
                 timer.Stop();
                 _dockWindow?.DebugShowTrayMenu();
             };
-            timer.Start();
+            StartDebugTimer(timer);
         }
 
         string? props = null;
@@ -142,7 +163,7 @@ public partial class App : Application
                 timer.Stop();
                 _dockWindow?.DebugOpenItemProperties(idx);
             };
-            timer.Start();
+            StartDebugTimer(timer);
         }
 
         // Debug/verification hook: --debug-effect=<name> plays one hover/launch
@@ -175,41 +196,86 @@ public partial class App : Application
                 timer.Stop();
                 _dockWindow?.DebugPlayEffect(spec);
             };
-            timer.Start();
+            StartDebugTimer(timer);
         }
     }
 
+    private void StartDebugTimer(System.Windows.Threading.DispatcherTimer timer)
+    {
+        _debugTimers.Add(timer);
+        timer.Start();
+    }
+
+    public void ShutdownFromDock()
+    {
+        if (_shuttingDown) return;
+        _shuttingDown = true;
+        Dispatcher.BeginInvoke(() => Shutdown());
+    }
+
+    private void OnExitRequested() => ShutdownFromDock();
+
     protected override void OnExit(ExitEventArgs e)
     {
-        try
-        {
-            _viewModel?.Dispose();
-        }
-        catch (Exception ex)
-        {
-            Logger.Error("Error during shutdown", ex);
-        }
+        _shuttingDown = true;
+        foreach (var timer in _debugTimers) timer.Stop();
+        _debugTimers.Clear();
+        DispatcherUnhandledException -= OnDispatcherUnhandledException;
+        AppDomain.CurrentDomain.UnhandledException -= OnDomainUnhandledException;
+        if (_viewModel != null) _viewModel.ExitRequested -= OnExitRequested;
+        try { _dockWindow?.Close(); }
+        catch (Exception ex) { Logger.Error("Error closing dock window", ex); }
 
-        if (_mutex != null)
+        try { _viewModel?.Dispose(); }
+        catch (Exception ex) { Logger.Error("Error during shutdown", ex); }
+
+        _dockWindow = null;
+        _viewModel = null;
+        if (_mutexHeld && _mutex != null)
         {
-            try { _mutex.ReleaseMutex(); } catch { /* already released */ }
-            _mutex.Dispose();
+            try { _mutex.ReleaseMutex(); }
+            catch (Exception ex) { Logger.Error("Error releasing single-instance mutex", ex); }
         }
+        _mutexHeld = false;
+        _mutex?.Dispose();
+        _mutex = null;
 
         base.OnExit(e);
     }
 
-    /// <summary>
-    /// Releases the single-instance mutex early (without disposing it). Used by
-    /// Restart: the replacement process starts while this one is still shutting
-    /// down, and since OnExit releases the mutex only later, the new instance
-    /// would otherwise see "already running" and quit.
-    /// </summary>
-    public static void ReleaseSingleInstanceLock()
+    /// <summary>Releases the mutex without disposing it, for the restart hand-off.</summary>
+    public static bool ReleaseSingleInstanceLock()
     {
-        if (Current is App app && app._mutex != null)
+        if (Current is not App app || app._mutex == null) return false;
+        if (!app._mutexHeld) return true;
+        try
         {
-            try { app._mutex.ReleaseMutex(); } catch { /* already released */ }
+            app._mutex.ReleaseMutex();
+            app._mutexHeld = false;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error("Could not release single-instance mutex", ex);
+            return false;
+        }
+    }
+
+    /// <summary>Reacquires the mutex after a failed restart, keeping this instance usable.</summary>
+    public static bool ReacquireSingleInstanceLock()
+    {
+        if (Current is not App app || app._mutex == null) return false;
+        if (app._mutexHeld) return true;
+        try
+        {
+            if (!app._mutex.WaitOne(0)) return false;
+            app._mutexHeld = true;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Logger.Error("Could not reacquire single-instance mutex", ex);
+            return false;
         }
     }
 

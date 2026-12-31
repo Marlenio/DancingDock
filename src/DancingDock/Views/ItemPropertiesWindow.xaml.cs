@@ -104,31 +104,50 @@ public partial class ItemPropertiesWindow : Window
 
     private void Save()
     {
-        _item.Name = TxtName.Text.Trim();
-        _item.Target = TxtTarget.Text.Trim();
-        _item.Arguments = TxtArguments.Text.Trim();
-        _item.WorkingDirectory = TxtWorkingDir.Text.Trim();
-        _item.CustomIconPath = TxtCustomIcon.Text.Trim();
-        _item.Description = TxtDescription.Text.Trim();
-        _item.CustomTooltip = TxtCustomTooltip.Text.Trim();
-        _item.RunAsAdmin = ChkRunAsAdmin.IsChecked == true;
+        var original = _item.Clone();
+        try
+        {
+            _item.Name = TxtName.Text.Trim();
+            _item.Target = TxtTarget.Text.Trim();
+            _item.Arguments = TxtArguments.Text.Trim();
+            _item.WorkingDirectory = TxtWorkingDir.Text.Trim();
+            _item.CustomIconPath = TxtCustomIcon.Text.Trim();
+            _item.Description = TxtDescription.Text.Trim();
+            _item.CustomTooltip = TxtCustomTooltip.Text.Trim();
+            _item.RunAsAdmin = ChkRunAsAdmin.IsChecked == true;
 
-        if (CmbClickBehavior.SelectedItem is ComboBoxItem cb && cb.Tag is ClickBehavior click)
-            _item.ClickBehavior = click;
+            if (CmbClickBehavior.SelectedItem is ComboBoxItem cb && cb.Tag is ClickBehavior click)
+                _item.ClickBehavior = click;
 
-        // InvariantCulture (the box is filled with it too, so a comma-decimal
-        // locale would otherwise silently drop a valid size) and a sane range:
-        // an unbounded value makes the layout metrics explode off-screen.
-        if (double.TryParse(TxtCustomSize.Text.Trim(), System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture, out double size) && size > 0)
-            _item.CustomSize = Math.Clamp(size, 16, 256);
-        else
-            _item.CustomSize = null;
+            // InvariantCulture (the box is filled with it too, so a comma-decimal
+            // locale would otherwise silently drop a valid size) and a sane range:
+            // an unbounded value makes the layout metrics explode off-screen.
+            if (double.TryParse(TxtCustomSize.Text.Trim(), System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out double size) && size > 0)
+                _item.CustomSize = Math.Clamp(size, 16, 256);
+            else
+                _item.CustomSize = null;
 
-        if (!string.IsNullOrEmpty(_item.CustomIconPath))
+            _vm.Save();
+        }
+        catch
+        {
+            // Save() reports the persistence error. Restore the live item and keep
+            // the dialog open so the user can retry or cancel without DialogResult.
+            _item.CopyFrom(original);
+            _vm.RaiseSettingsChanged();
+            return;
+        }
+
+        if (original.Target != _item.Target || original.CustomIconPath != _item.CustomIconPath)
+        {
+            _vm.IconService.InvalidateItem(original);
             _vm.IconService.InvalidateItem(_item);
-
-        _vm.Save();
+        }
+        _vm.RunningAppService.SetItems(_vm.Items);
+        // Rebuild the dock visuals and layout so CustomSize, icons, widget
+        // appearance and widget timers all use the saved item immediately.
+        _vm.RaiseSettingsChanged();
         DialogResult = true;
     }
 }

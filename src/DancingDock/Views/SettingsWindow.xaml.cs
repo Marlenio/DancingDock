@@ -1,7 +1,9 @@
+using System.IO;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using DancingDock.Configuration;
 using DancingDock.Models;
 using DancingDock.Rendering;
 using DancingDock.Services;
@@ -13,16 +15,15 @@ namespace DancingDock.Views;
 
 /// <summary>
 /// Application settings window. Edits apply live to the view-model; OK saves
-/// and notifies the dock, Cancel restores the snapshot taken at open time.
+/// and notifies the dock, Cancel restores the latest committed snapshot.
 /// </summary>
 public partial class SettingsWindow : Window
 {
     private readonly MainViewModel _vm;
     private string _settingsSnapshot = "{}";
-    // Theme + reflection overrides are applied (and persisted) live the moment the
-    // user touches them, so Cancel must roll them back too: snapshot the custom
-    // theme list and the active theme name alongside the settings.
-    private string _customThemesSnapshot = "[]";
+    // Deep copies keep Cancel from sharing mutable items/themes with the live state.
+    private List<DockItem> _itemsSnapshot = new();
+    private List<DockTheme> _customThemesSnapshot = new();
     private string _activeThemeSnapshot = "";
     private bool _loading = true;
     // Track whether the user actually touched the edge/alignment combos in this
@@ -354,6 +355,35 @@ public partial class SettingsWindow : Window
         TxtConfigPath.Text = _vm.ConfigService.ConfigFilePath;
     }
 
+    /// <summary>Rebuilds the dynamic controls after an import or snapshot restore.</summary>
+    private void ReloadValues()
+    {
+        bool wasLoading = _loading;
+        _loading = true;
+        try
+        {
+            foreach (var combo in new[]
+            {
+                CmbLanguage, CmbUiTheme, CmbBarHeightMode, CmbCurve, CmbDisplacement,
+                CmbHoverEffect, CmbLaunchEffect, CmbEdge, CmbAlignment, CmbMonitor,
+                CmbDisplayMode, CmbBarActivation, CmbDefaultClick
+            })
+                combo.Items.Clear();
+            ThemePanel.Children.Clear();
+            _edgeTouched = false;
+            _alignTouched = false;
+
+            Localize();
+            LoadValues();
+            WindowTheme.ApplySetting(_vm.Settings.UiTheme);
+            TakeSnapshots();
+        }
+        finally
+        {
+            _loading = wasLoading;
+        }
+    }
+
     private static double Clamp(double value, Slider slider)
         => Math.Clamp(value, slider.Minimum, slider.Maximum);
 
@@ -515,8 +545,8 @@ public partial class SettingsWindow : Window
 
         BtnResetMag.Click += (_, _) => ResetMagnificationDefaults();
 
-        BtnApply.Click += (_, _) => Apply();
-        BtnOk.Click += (_, _) => { Apply(); Close(); };
+        BtnApply.Click += (_, _) => { Apply(); };
+        BtnOk.Click += (_, _) => { if (Apply()) Close(); };
         BtnCancel.Click += (_, _) => RestoreSnapshot();
 
         BtnExport.Click += (_, _) => Export();
@@ -834,7 +864,7 @@ public partial class SettingsWindow : Window
         _vm.RaiseMagnificationPreview();
     }
 
-    private void Apply()
+    private bool Apply()
     {
         var s = _vm.Settings;
 
@@ -906,9 +936,20 @@ public partial class SettingsWindow : Window
         // Autostart registry entry.
         ApplyAutoStart(s.AutoStart);
 
-        _vm.Save();
+        try
+        {
+            _vm.Save();
+        }
+        catch
+        {
+            // MainViewModel.Save reports the error and rethrows. Do not notify or
+            // take a committed snapshot as though the apply had succeeded.
+            return false;
+        }
+
         _vm.RaiseSettingsChanged();
         TakeSnapshots(); // committed: Cancel now reverts only later changes
+        return true;
     }
 
     /// <summary>
@@ -929,55 +970,110 @@ public partial class SettingsWindow : Window
         if (_alignTouched && CmbAlignment.SelectedItem is ComboBoxItem ai && ai.Tag is DockAlignment align) s.Alignment = align;
         if (int.TryParse(TxtDistance.Text, out int d))
             s.EdgeDistance = Math.Clamp(d, AppSettings.EdgeDistanceMin, AppSettings.EdgeDistanceMax);
-        if (int.TryParse(TxtOffset.Text, out int o)) s.Offset = o;
+        if (int.TryParse(TxtOffset.Text, out int o)) s.Offset = Math.Clamp(o, -4000, 4000);
         _vm.RaiseSettingsChanged();
     }
 
     /// <summary>
-    /// Captures the revertable state: settings, the custom-theme list (which
-    /// carries the live reflection overrides) and the active theme name. Taken at
-    /// open time and after every explicit Apply, so Cancel only reverts what has
-    /// been changed since the last commit.
+    /// Captures a deep, revertable state: settings, items, custom themes and the
+    /// active theme name. Taken at open time, after Apply, import and snapshot
+    /// restore, so Cancel only reverts what has changed since the last commit.
     /// </summary>
     private void TakeSnapshots()
     {
         _settingsSnapshot = JsonSerializer.Serialize(_vm.Settings);
-        _customThemesSnapshot = JsonSerializer.Serialize(_vm.Config.CustomThemes);
+        _itemsSnapshot = _vm.Items.Select(item => item.Clone()).ToList();
+        _customThemesSnapshot = _vm.Config.CustomThemes.Select(theme => theme.Clone()).ToList();
         _activeThemeSnapshot = _vm.Settings.ActiveTheme;
+    }
+
+    private void RestoreItems(IReadOnlyList<DockItem> snapshot)
+    {
+        var current = _vm.Items.ToList();
+        var used = new HashSet<DockItem>();
+        var restored = new List<DockItem>(snapshot.Count);
+
+        foreach (var saved in snapshot)
+        {
+            var existing = current.FirstOrDefault(item => !used.Contains(item) && item.Id == saved.Id);
+            if (existing == null)
+            {
+                restored.Add(saved.Clone());
+                continue;
+            }
+
+            existing.CopyFrom(saved);
+            used.Add(existing);
+            restored.Add(existing);
+        }
+
+        // Prepare the complete list before changing the observable collection.
+        _vm.Items.Clear();
+        foreach (var item in restored) _vm.Items.Add(item);
+        _vm.Config.Items = _vm.Items.ToList();
+        _vm.RunningAppService.SetItems(_vm.Items);
+    }
+
+    private void RestoreThemes(IReadOnlyList<DockTheme> snapshot)
+    {
+        var current = _vm.Config.CustomThemes.ToList();
+        var used = new HashSet<DockTheme>();
+        var restored = new List<DockTheme>(snapshot.Count);
+
+        foreach (var saved in snapshot)
+        {
+            var existing = current.FirstOrDefault(theme => !used.Contains(theme)
+                && string.Equals(theme.Name, saved.Name, StringComparison.Ordinal));
+            if (existing == null)
+            {
+                restored.Add(saved.Clone());
+                continue;
+            }
+
+            existing.CopyFrom(saved);
+            used.Add(existing);
+            restored.Add(existing);
+        }
+
+        _vm.Config.CustomThemes.Clear();
+        _vm.Config.CustomThemes.AddRange(restored);
     }
 
     private void RestoreSnapshot()
     {
         try
         {
-            var restored = JsonSerializer.Deserialize<AppSettings>(_settingsSnapshot);
-            if (restored != null)
+            var restoredSettings = JsonSerializer.Deserialize<AppSettings>(_settingsSnapshot)
+                ?? throw new InvalidDataException("Settings snapshot is empty.");
+            var candidate = new AppConfig
             {
-                _vm.Config.Settings = restored;
-                _vm.Loc.SetLanguage(restored.Language);
-            }
+                SchemaVersion = _vm.Config.SchemaVersion,
+                Settings = restoredSettings,
+                Extra = _vm.Config.Extra is null ? null : new Dictionary<string, object>(_vm.Config.Extra),
+                Items = _itemsSnapshot.Select(item => item.Clone()).ToList(),
+                CustomThemes = _customThemesSnapshot.Select(theme => theme.Clone()).ToList()
+            };
 
-            // Theme and reflection changes were applied live (and saved), so they
-            // must be rolled back here too: restore the custom-theme overrides and
-            // re-resolve the active theme from them.
-            var themes = JsonSerializer.Deserialize<List<DockTheme>>(_customThemesSnapshot);
-            if (themes != null)
-            {
-                _vm.Config.CustomThemes.Clear();
-                _vm.Config.CustomThemes.AddRange(themes);
-            }
-            _vm.SetTheme(_activeThemeSnapshot);
+            // Persist a deep candidate first. A failed write leaves all live objects
+            // untouched; identities are reconciled only after the save succeeds.
+            _vm.ConfigService.Save(candidate);
 
-            // The window palette follows the restored setting too.
-            WindowTheme.ApplySetting(_vm.Settings.UiTheme);
-
+            _vm.Config.Settings = candidate.Settings;
+            _vm.Config.SchemaVersion = candidate.SchemaVersion;
+            RestoreItems(candidate.Items);
+            RestoreThemes(candidate.CustomThemes);
+            _vm.Loc.SetLanguage(candidate.Settings.Language);
+            _vm.SetTheme(candidate.Settings.ActiveTheme, persist: false);
+            ReloadValues();
             _vm.RaiseSettingsChanged();
+            Close();
         }
         catch (Exception ex)
         {
             Logger.Error("Settings restore failed", ex);
+            MessageBox.Show(this, ex.Message, L.Current.Get("AppName"),
+                MessageBoxButton.OK, MessageBoxImage.Error);
         }
-        Close();
     }
 
     private static void ApplyAutoStart(bool enabled)
@@ -1039,7 +1135,9 @@ public partial class SettingsWindow : Window
             try
             {
                 _vm.ImportConfiguration(dlg.FileName);
-                _vm.RaiseSettingsChanged();
+                // ImportConfiguration already raises ItemsChanged and SettingsChanged.
+                // Refresh the controls and make the imported state the new cancel baseline.
+                ReloadValues();
                 MessageBox.Show(this, L.Current.Get("Msg_ConfigImported"), L.Current.Get("AppName"));
             }
             catch (Exception ex)

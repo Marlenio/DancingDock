@@ -4,6 +4,21 @@ All notable changes to DancingDock are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.5.0.0] — Static review remediation: geometry, persistence, interop and robustness
+
+### Fixed
+
+- Corrected DPI conversion, vertical axis geometry, tooltip sizing/placement and
+  fit-to-screen calculations so layout and hit testing use consistent coordinates.
+- Hardened configuration loading/import, backup recovery, atomic saves and restart
+  hand-off; invalid or future configurations are rejected without losing state.
+- Corrected native `PROPVARIANT`/AUMID handling, COM and Win32 resource cleanup,
+  icon invalidation, application launching and running-window matching.
+- Improved widget animation, GPU query caching/cancellation, theme updates, event
+  cleanup and settings-window snapshot/restore behavior.
+- Updated release/publish scripts, tools, tests and documentation for the reviewed
+  behavior. The release number is pinned to **0.5.0.0** in the project and manifest.
+
 ## [0.4.0.1] — Documentation: project-wide AI-assistance note
 
 ### Changed

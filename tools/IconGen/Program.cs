@@ -35,14 +35,21 @@ using (var fs = File.OpenRead(src))
 using (var ras = fs.AsRandomAccessStream())
 {
     var decoder = await BitmapDecoder.CreateAsync(ras);
-    srcW = (int)decoder.PixelWidth;
-    srcH = (int)decoder.PixelHeight;
+    // RespectExifOrientation rotates the pixel buffer; use the oriented
+    // dimensions so row/column indexing matches the decoded buffer.
+    srcW = (int)decoder.OrientedPixelWidth;
+    srcH = (int)decoder.OrientedPixelHeight;
     var provider = await decoder.GetPixelDataAsync(
         BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
         new BitmapTransform(), ExifOrientationMode.RespectExifOrientation,
         ColorManagementMode.ColorManageToSRgb);
     srcPx = provider.DetachPixelData();
 }
+if (srcW <= 0 || srcH <= 0)
+    throw new InvalidDataException($"decoded image has invalid dimensions {srcW}x{srcH}");
+long expectedPixelBytes = (long)srcW * srcH * 4;
+if (srcPx.LongLength != expectedPixelBytes)
+    throw new InvalidDataException($"decoded pixel buffer has {srcPx.LongLength} bytes; expected {expectedPixelBytes}");
 Console.WriteLine($"decoded {srcW}x{srcH} from {src}");
 
 // ---------- crop to the opaque bounding box (used by the tight tray resource) ----------
@@ -68,12 +75,20 @@ Console.WriteLine($"opaque bounds: x {minX}..{maxX}, y {minY}..{maxY} ({cropW}x{
 // opaque bounds); margin adds breathing room around it inside the square.
 async Task<byte[]> RenderPng(int size, int boxX, int boxY, int boxW, int boxH, double margin)
 {
+    if (size <= 0) throw new ArgumentOutOfRangeException(nameof(size));
+    if (boxW <= 0 || boxH <= 0) throw new ArgumentException("source box dimensions must be positive");
+    if (boxX < 0 || boxY < 0 || (long)boxX + boxW > srcW || (long)boxY + boxH > srcH)
+        throw new ArgumentException("source box is outside the decoded image");
+    if (margin < 0 || margin >= 0.5) throw new ArgumentOutOfRangeException(nameof(margin));
+    long pixelBytes = (long)size * size * 4;
+    if (pixelBytes > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(size));
+
     double side = Math.Max(boxW, boxH) / (1.0 - 2 * margin);
     double offX = (side - boxW) / 2.0;
     double offY = (side - boxH) / 2.0;
     double scale = side / size;   // source square units per destination pixel
 
-    var px = new byte[size * size * 4];
+    var px = new byte[(int)pixelBytes];
     for (int dy = 0; dy < size; dy++)
     {
         double v0 = dy * scale, v1 = (dy + 1) * scale;

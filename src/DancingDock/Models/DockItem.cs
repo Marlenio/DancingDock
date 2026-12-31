@@ -152,7 +152,13 @@ public class DockItem : INotifyPropertyChanged
     private int _windowCount;
     private double? _customSize;
 
-    public Guid Id { get; set; } = Guid.NewGuid();
+    private Guid _id = Guid.NewGuid();
+
+    public Guid Id
+    {
+        get => _id;
+        set { _id = value; OnPropertyChanged(); }
+    }
 
     public string Name
     {
@@ -203,18 +209,48 @@ public class DockItem : INotifyPropertyChanged
     }
     private string _customTooltip = string.Empty;
 
-    public DockItemType Kind { get; set; } = DockItemType.Application;
+    private DockItemType _kind = DockItemType.Application;
 
-    public ClickBehavior ClickBehavior { get; set; } = ClickBehavior.ActivateExisting;
+    public DockItemType Kind
+    {
+        get => _kind;
+        set { _kind = value; OnPropertyChanged(); }
+    }
 
-    public bool RunAsAdmin { get; set; }
+    private ClickBehavior _clickBehavior = ClickBehavior.ActivateExisting;
+
+    public ClickBehavior ClickBehavior
+    {
+        get => _clickBehavior;
+        set { _clickBehavior = value; OnPropertyChanged(); }
+    }
+
+    private bool _runAsAdmin;
+
+    public bool RunAsAdmin
+    {
+        get => _runAsAdmin;
+        set { _runAsAdmin = value; OnPropertyChanged(); }
+    }
 
     // Legacy per-item effects. The properties dialog no longer offers them — the
     // dock-wide pair in AppSettings drives icons and widgets — but the properties
     // stay so an older config.json still round-trips instead of erroring out.
-    public HoverEffect HoverEffect { get; set; } = HoverEffect.Zoom;
+    private HoverEffect _hoverEffect = HoverEffect.Zoom;
 
-    public HoverEffect LaunchEffect { get; set; } = HoverEffect.Bounce;
+    public HoverEffect HoverEffect
+    {
+        get => _hoverEffect;
+        set { _hoverEffect = value; OnPropertyChanged(); }
+    }
+
+    private HoverEffect _launchEffect = HoverEffect.Bounce;
+
+    public HoverEffect LaunchEffect
+    {
+        get => _launchEffect;
+        set { _launchEffect = value; OnPropertyChanged(); }
+    }
 
     public double? CustomSize
     {
@@ -223,7 +259,13 @@ public class DockItem : INotifyPropertyChanged
     }
 
     /// <summary>Only for Kind == Widget.</summary>
-    public WidgetKind WidgetKind { get; set; }
+    private WidgetKind _widgetKind;
+
+    public WidgetKind WidgetKind
+    {
+        get => _widgetKind;
+        set { _widgetKind = value; OnPropertyChanged(); }
+    }
 
     /// <summary>
     /// Only for Kind == Widget. User-selected accent color (a named color such as
@@ -314,7 +356,13 @@ public class DockItem : INotifyPropertyChanged
     /// Only for Kind == Widget. How the widget renders its icon area when a
     /// custom icon is configured (§12.4).
     /// </summary>
-    public WidgetIconMode WidgetIconMode { get; set; } = WidgetIconMode.Original;
+    private WidgetIconMode _widgetIconMode = WidgetIconMode.Original;
+
+    public WidgetIconMode WidgetIconMode
+    {
+        get => _widgetIconMode;
+        set { _widgetIconMode = value; OnPropertyChanged(); }
+    }
 
     /// <summary>
     /// Only for Kind == Widget. User-selected indicator colour (hex, e.g.
@@ -403,7 +451,55 @@ public class DockItem : INotifyPropertyChanged
         set { _windowCount = value; OnPropertyChanged(); }
     }
 
-    public DockItem Clone() => (DockItem)MemberwiseClone();
+    /// <summary>Copies the item values without copying event subscribers.</summary>
+    public DockItem Clone()
+    {
+        var clone = new DockItem();
+        clone.CopyFrom(this);
+        return clone;
+    }
+
+    /// <summary>Copies values into an existing instance without replacing its handlers.</summary>
+    internal void CopyFrom(DockItem source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (ReferenceEquals(this, source)) return;
+
+        _id = source._id;
+        _name = source._name;
+        _target = source._target;
+        _arguments = source._arguments;
+        _workingDirectory = source._workingDirectory;
+        _customIconPath = source._customIconPath;
+        _description = source._description;
+        _customTooltip = source._customTooltip;
+        _kind = source._kind;
+        _clickBehavior = source._clickBehavior;
+        _runAsAdmin = source._runAsAdmin;
+        _hoverEffect = source._hoverEffect;
+        _launchEffect = source._launchEffect;
+        _customSize = source._customSize;
+        _widgetKind = source._widgetKind;
+        _widgetColor = source._widgetColor;
+        _widgetBackgroundColor = source._widgetBackgroundColor;
+        _widgetDisk = source._widgetDisk;
+        _widgetGpu = source._widgetGpu;
+        _widgetAppPath = source._widgetAppPath;
+        _widgetAppArguments = source._widgetAppArguments;
+        _widgetAppWorkingDir = source._widgetAppWorkingDir;
+        _widgetUpdateIntervalMs = source._widgetUpdateIntervalMs;
+        _widgetIconMode = source._widgetIconMode;
+        _widgetIndicatorColor = source._widgetIndicatorColor;
+        _widgetTextColor = source._widgetTextColor;
+        _widgetHandColor = source._widgetHandColor;
+        _widgetOpacity = source._widgetOpacity;
+        _widgetBinIconEmptyPath = source._widgetBinIconEmptyPath;
+        _widgetBinIconFullPath = source._widgetBinIconFullPath;
+        _appUserModelId = source._appUserModelId;
+        _isRunning = source._isRunning;
+        _windowCount = source._windowCount;
+        OnPropertyChanged(string.Empty);
+    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 

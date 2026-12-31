@@ -22,18 +22,28 @@ public static class MenuTheme
 
     public static void Apply(ContextMenu menu)
     {
+        ApplyPalette(menu.Resources);
         var merged = menu.Resources.MergedDictionaries;
-        merged.Add(WindowTheme.CurrentPalette());
-        merged.Add(s_styles ??= new ResourceDictionary
+        var styles = s_styles ??= new ResourceDictionary
         {
             Source = new Uri("pack://application:,,,/DancingDock;component/Themes/UiMenu.xaml", UriKind.Absolute)
-        });
+        };
+        bool hasStyles = false;
+        foreach (var dictionary in merged)
+            if (ReferenceEquals(dictionary, styles)) { hasStyles = true; break; }
+        if (!hasStyles) merged.Add(styles);
     }
 
     /// <summary>Same flat look for popup-based controls that are not ContextMenus.</summary>
-    public static void Apply(Popup popup)
+    public static void Apply(Popup popup) => ApplyPalette(popup.Resources);
+
+    private static void ApplyPalette(ResourceDictionary resources)
     {
-        var merged = popup.Resources.MergedDictionaries;
+        var merged = resources.MergedDictionaries;
+        // Remove the previous light/dark dictionary before adding the current
+        // one, so repeated Apply calls never stack palettes.
+        for (int i = merged.Count - 1; i >= 0; i--)
+            if (WindowTheme.IsPalette(merged[i])) merged.RemoveAt(i);
         merged.Add(WindowTheme.CurrentPalette());
     }
 }

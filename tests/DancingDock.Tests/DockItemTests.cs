@@ -42,6 +42,26 @@ public class DockItemTests
     }
 
     [Fact]
+    public void Clone_DoesNotCopyPropertyChangedSubscribers()
+    {
+        var original = new DockItem { Name = "A" };
+        int originalNotifications = 0;
+        int cloneNotifications = 0;
+        original.PropertyChanged += (_, _) => originalNotifications++;
+
+        var clone = original.Clone();
+        clone.PropertyChanged += (_, _) => cloneNotifications++;
+
+        clone.Name = "B";
+        Assert.Equal(0, originalNotifications);
+        Assert.Equal(1, cloneNotifications);
+
+        original.Name = "C";
+        Assert.Equal(1, originalNotifications);
+        Assert.Equal(1, cloneNotifications);
+    }
+
+    [Fact]
     public void Clone_PreservesId()
     {
         var original = new DockItem { Name = "A" };

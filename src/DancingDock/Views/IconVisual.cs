@@ -19,9 +19,10 @@ public class IconVisual : Grid, IDockAnimatable
     private readonly Border _glowBorder;
     private readonly Border _halo;
     private readonly Image _iconImage;
-    private readonly Image _reflectionImage;
+    private readonly Grid _iconGrid;
+    private Image? _reflectionImage;
     private readonly Ellipse _indicator;
-    private readonly TextBlock _label;
+    private TextBlock? _label;
     private readonly ScaleTransform _scaleTransform;
     private readonly TranslateTransform _liftTransform;
     private readonly RotateTransform _swingTransform;
@@ -29,10 +30,10 @@ public class IconVisual : Grid, IDockAnimatable
     private readonly ScaleTransform _reflectionCounter;
     private Point _scaleOrigin = new(0.5, 1.0);
 
-    // Reflection row geometry from the constructor, needed to express the
-    // counter-scale origin in the reflection image's local coordinates.
-    private readonly double _reflectionRowHeight;
-    private readonly double _reflectionGap;
+    // Reflection row geometry, needed to express the counter-scale origin in
+    // the reflection image's local coordinates. Updated with the theme.
+    private double _reflectionRowHeight;
+    private double _reflectionGap;
 
     public DockItem Item { get; }
     public DockTheme Theme { get; private set; }
@@ -84,6 +85,22 @@ public class IconVisual : Grid, IDockAnimatable
     public Point LiftDirection { get; set; } = new(0, -1);
 
     public double BaseSize { get; private set; }
+
+    /// <summary>
+    /// Rest extent along the dock axis: the icon band for a horizontal dock,
+    /// or the complete element height (including reflection and label) for a
+    /// vertical dock.
+    /// </summary>
+    public double GetAxisExtent(bool horizontal)
+    {
+        if (horizontal) return BaseSize;
+        double height = Height;
+        if (double.IsNaN(height) || double.IsInfinity(height) || height <= 0)
+            height = ActualHeight;
+        return double.IsNaN(height) || double.IsInfinity(height) || height <= 0
+            ? BaseSize
+            : height;
+    }
 
     public IconVisual(DockItem item, DockTheme theme, ImageSource? icon, double baseSize)
     {
@@ -154,6 +171,7 @@ public class IconVisual : Grid, IDockAnimatable
         UpdateHaloBrush(theme);
 
         var iconGrid = new Grid { Width = baseSize, Height = baseSize, HorizontalAlignment = HorizontalAlignment.Center };
+        _iconGrid = iconGrid;
         iconGrid.Children.Add(_halo);
         iconGrid.Children.Add(_pedestal);
         iconGrid.Children.Add(_glowBorder);
@@ -193,76 +211,110 @@ public class IconVisual : Grid, IDockAnimatable
         SetRow(iconGrid, 0);
         Children.Add(iconGrid);
 
-        // ----- Reflection (dynamic mirror of the icon) -----
-        if (theme.ReflectionEnabled && reflectionHeight > 0 && icon != null)
+        UpdateVisualStructure(icon);
+    }
+
+    /// <summary>
+    /// Rebuilds the optional rows and keeps the element box in sync with the
+    /// current theme, icon and base size. Reflection and label elements are
+    /// created lazily so a theme or icon change can add them later.
+    /// </summary>
+    private void UpdateVisualStructure(ImageSource? icon)
+    {
+        while (RowDefinitions.Count < 3) RowDefinitions.Add(new RowDefinition());
+
+        double reflectionHeight = Theme.ReflectionEnabled
+            ? Math.Max(0, BaseSize * Theme.ReflectionHeightRatio)
+            : 0;
+        double reflectionGap = Theme.ReflectionEnabled ? Math.Max(0, Theme.ReflectionGap) : 0;
+        double labelHeight = Theme.LabelsVisible ? Theme.LabelFontSize + 6 : 0;
+        _reflectionRowHeight = reflectionHeight;
+        _reflectionGap = reflectionGap;
+
+        RowDefinitions[0].Height = GridLength.Auto;
+        RowDefinitions[1].Height = new GridLength(reflectionHeight + reflectionGap);
+        RowDefinitions[2].Height = new GridLength(labelHeight);
+        _iconGrid.Width = BaseSize;
+        _iconGrid.Height = BaseSize;
+
+        bool reflectionVisible = Theme.ReflectionEnabled && reflectionHeight > 0 && icon != null;
+        if (reflectionVisible)
         {
-            _reflectionImage = new Image
+            Image reflection;
+            if (_reflectionImage == null)
             {
-                Source = icon,
-                // Fill (not Uniform): the reflection is a squashed mirror spanning
-                // the full element width — the same geometry as the widget
-                // reflection — so icons and widgets reflect at the same size.
-                Stretch = Stretch.Fill,
-                // Pin the width to baseSize and center it. The icon BitmapSource is
-                // extracted at 2x (or a 256px factory minimum) with no DPI set, so its
-                // natural width in DIP is far larger than baseSize; without an explicit
-                // width the reflection would stretch to that natural width and render
-                // wider than the icon. The widget reflection draws explicit centered
-                // slices, so this keeps icons and widgets geometrically consistent.
-                Width = baseSize,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, reflectionGap, 0, 0),
-                Opacity = theme.ReflectionOpacity * ReflectionIntensity,
-                IsHitTestVisible = false
-            };
-            RenderOptions.SetBitmapScalingMode(_reflectionImage, BitmapScalingMode.HighQuality);
+                reflection = new Image
+                {
+                    Stretch = Stretch.Fill,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    IsHitTestVisible = false
+                };
+                _reflectionImage = reflection;
+                RenderOptions.SetBitmapScalingMode(reflection, BitmapScalingMode.HighQuality);
+                reflection.RenderTransform = _reflectionCounter;
 
-            // Mirror transform + progressive opacity mask. The optional horizontal
-            // scale widens the reflection beyond the icon (theme ReflectionWidthScale);
-            // at 1.0 it is the identity, so the default look is unchanged.
-            _reflectionImage.LayoutTransform = CreateReflectionTransform(theme);
-            _reflectionImage.RenderTransform = _reflectionCounter;
-            var mask = new LinearGradientBrush
+                var mask = new LinearGradientBrush
+                {
+                    StartPoint = new Point(0.5, 1),
+                    EndPoint = new Point(0.5, 0)
+                };
+                mask.GradientStops.Add(new GradientStop(Colors.Black, 0.0));
+                mask.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(255 * 0.35), 0, 0, 0), 0.5));
+                mask.GradientStops.Add(new GradientStop(Colors.Transparent, 1.0));
+                reflection.OpacityMask = mask;
+                SetRow(reflection, 1);
+                Children.Add(reflection);
+            }
+            else
             {
-                StartPoint = new Point(0.5, 1),
-                EndPoint = new Point(0.5, 0)
-            };
-            mask.GradientStops.Add(new GradientStop(Colors.Black, 0.0));
-            mask.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(255 * 0.35), 0, 0, 0), 0.5));
-            mask.GradientStops.Add(new GradientStop(Colors.Transparent, 1.0));
-            _reflectionImage.OpacityMask = mask;
+                reflection = _reflectionImage;
+            }
 
-            SetRow(_reflectionImage, 1);
-            Children.Add(_reflectionImage);
+            reflection.Source = icon;
+            reflection.Width = BaseSize;
+            reflection.Margin = new Thickness(0, reflectionGap, 0, 0);
+            reflection.Opacity = Theme.ReflectionOpacity * ReflectionIntensity;
+            reflection.LayoutTransform = CreateReflectionTransform(Theme);
+            reflection.Visibility = Visibility.Visible;
         }
-        else
+        else if (_reflectionImage != null)
         {
-            _reflectionImage = null!;
+            _reflectionImage.Visibility = Visibility.Collapsed;
         }
 
-        // ----- Label -----
-        if (theme.LabelsVisible)
+        if (Theme.LabelsVisible)
         {
-            _label = new TextBlock
+            TextBlock label;
+            if (_label == null)
             {
-                Text = item.Name,
-                Foreground = new SolidColorBrush(ParseColor(theme.LabelColor)),
-                FontSize = theme.LabelFontSize,
-                TextAlignment = TextAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxWidth = baseSize + 20,
-                HorizontalAlignment = HorizontalAlignment.Center
-            };
-            SetRow(_label, 2);
-            Children.Add(_label);
+                label = new TextBlock
+                {
+                    TextAlignment = TextAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                };
+                _label = label;
+                SetRow(label, 2);
+                Children.Add(label);
+            }
+            else
+            {
+                label = _label;
+            }
+
+            label.Text = Item.Name;
+            label.Foreground = new SolidColorBrush(ParseColor(Theme.LabelColor));
+            label.FontSize = Theme.LabelFontSize;
+            label.MaxWidth = BaseSize + 20;
+            label.Visibility = Visibility.Visible;
         }
-        else
+        else if (_label != null)
         {
-            _label = null!;
+            _label.Visibility = Visibility.Collapsed;
         }
 
-        Width = baseSize;
-        Height = baseSize + reflectionHeight + reflectionGap + labelHeight;
+        Width = BaseSize;
+        Height = BaseSize + reflectionHeight + reflectionGap + labelHeight;
         ClipToBounds = false;
     }
 
@@ -342,31 +394,7 @@ public class IconVisual : Grid, IDockAnimatable
         _indicator.Fill = new SolidColorBrush(ParseColor(theme.IndicatorColor));
         _indicator.Width = _indicator.Height = theme.IndicatorSize;
 
-        if (_reflectionImage != null)
-        {
-            _reflectionImage.Opacity = theme.ReflectionEnabled
-                ? theme.ReflectionOpacity * ReflectionIntensity
-                : 0;
-            _reflectionImage.Source = icon;
-
-            // Keep the reflection band (gap + height), its top margin and the
-            // optional width scaling in sync with the new theme.
-            double reflectionHeight = theme.ReflectionEnabled
-                ? Math.Max(0, BaseSize * theme.ReflectionHeightRatio)
-                : 0;
-            double reflectionGap = theme.ReflectionEnabled ? Math.Max(0, theme.ReflectionGap) : 0;
-            RowDefinitions[1].Height = new GridLength(reflectionHeight + reflectionGap);
-            _reflectionImage.Margin = new Thickness(0, reflectionGap, 0, 0);
-            _reflectionImage.LayoutTransform = CreateReflectionTransform(theme);
-            Height = BaseSize + reflectionHeight + reflectionGap + (theme.LabelsVisible ? theme.LabelFontSize + 6 : 0);
-        }
-
-        if (_label != null)
-        {
-            _label.Text = Item.Name;
-            _label.Foreground = new SolidColorBrush(ParseColor(theme.LabelColor));
-            _label.FontSize = theme.LabelFontSize;
-        }
+        UpdateVisualStructure(icon);
     }
 
     public void SetRunning(bool running, int windowCount)
@@ -374,10 +402,10 @@ public class IconVisual : Grid, IDockAnimatable
         _indicator.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    public void SetIcon(ImageSource icon)
+    public void SetIcon(ImageSource? icon)
     {
         _iconImage.Source = icon;
-        if (_reflectionImage != null) _reflectionImage.Source = icon;
+        UpdateVisualStructure(icon);
     }
 
     /// <summary>

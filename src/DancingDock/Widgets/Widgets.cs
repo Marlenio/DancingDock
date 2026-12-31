@@ -28,6 +28,27 @@ public abstract class WidgetVisual : FrameworkElement, IDockAnimatable
     public DockItem Item { get; }
     public int UpdateIntervalMs { get; set; } = 1000;
 
+    private IconService? _iconService;
+    private IconService? _subscribedIconService;
+    private Action<DockItem>? _iconInvalidatedHandler;
+
+    /// <summary>
+    /// Rest extent along the dock axis. Horizontal docks use the drawing band;
+    /// vertical docks use the complete height, including reflection and label.
+    /// </summary>
+    public double GetAxisExtent(bool horizontal)
+    {
+        if (horizontal) return WidgetSize;
+        double labelHeight = Theme is { } theme && theme.LabelsVisible ? theme.LabelFontSize + 6 : 0;
+        double calculated = WidgetSize + Math.Max(0, GetReflectionExtentBelowBand()) + labelHeight;
+        double height = Height;
+        if (double.IsNaN(height) || double.IsInfinity(height) || height <= 0)
+            height = ActualHeight;
+        if (double.IsNaN(height) || double.IsInfinity(height) || height <= 0)
+            height = calculated;
+        return Math.Max(height, calculated);
+    }
+
     // Magnification: the dock engine drives CurrentScale and the window sets the
     // scale origin per edge (ScaleOriginForEdge), so a widget grows/shrinks on
     // mouse-over exactly like an app icon instead of staying at rest size.
@@ -70,8 +91,65 @@ public abstract class WidgetVisual : FrameworkElement, IDockAnimatable
         // Safety net: if the widget leaves the visual tree without an explicit
         // StopTimer (a rebuild path, for instance), stop the polling timer so it
         // cannot leak and keep the widget, its bitmaps and its WMI/disk queries alive.
-        Unloaded += (_, _) => StopTimer();
+        Loaded += (_, _) => SubscribeIconInvalidation();
+        Unloaded += (_, _) =>
+        {
+            StopTimer();
+            UnsubscribeIconInvalidation();
+        };
         RefreshAppearance();
+    }
+
+    /// <summary>
+    /// Associates this widget with the icon service that owns the invalidation
+    /// event. The factory can supply it without changing IconService itself.
+    /// </summary>
+    public void AttachIconService(IconService? iconService)
+    {
+        _iconService = iconService;
+        SubscribeIconInvalidation();
+    }
+
+    private void SubscribeIconInvalidation()
+    {
+        if (!ReferenceEquals(_subscribedIconService, _iconService))
+            UnsubscribeIconInvalidation();
+        if (_iconService == null || _subscribedIconService != null) return;
+
+        _subscribedIconService = _iconService;
+        _iconInvalidatedHandler = OnIconInvalidated;
+        _iconService.ItemInvalidated += _iconInvalidatedHandler;
+    }
+
+    private void UnsubscribeIconInvalidation()
+    {
+        if (_subscribedIconService != null && _iconInvalidatedHandler != null)
+            _subscribedIconService.ItemInvalidated -= _iconInvalidatedHandler;
+        _subscribedIconService = null;
+        _iconInvalidatedHandler = null;
+    }
+
+    private void OnIconInvalidated(DockItem invalidated)
+    {
+        if (invalidated == null || Item == null || invalidated.Id != Item.Id) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            try { Dispatcher.BeginInvoke(new Action(() => OnIconInvalidated(invalidated))); }
+            catch { /* dispatcher shutting down */ }
+            return;
+        }
+
+        ClearCustomIconCaches();
+        _reflectionBitmap = null;
+        _contentBounds = null;
+        InvalidateVisual();
+    }
+
+    /// <summary>Clears widget-specific custom icon bitmaps.</summary>
+    protected virtual void ClearCustomIconCaches()
+    {
+        _customIconImage = null;
+        _customIconLoadedFrom = null;
     }
 
     /// <summary>
@@ -178,7 +256,7 @@ public abstract class WidgetVisual : FrameworkElement, IDockAnimatable
         Update();
     }
 
-    public void StopTimer()
+    public virtual void StopTimer()
     {
         _timer?.Stop();
         _timer = null;
@@ -416,8 +494,15 @@ public abstract class WidgetVisual : FrameworkElement, IDockAnimatable
     private ImageSource? ResolveCustomIconImage()
     {
         var path = Item?.CustomIconPath;
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            _customIconImage = null;
+            _customIconLoadedFrom = null;
+            return null;
+        }
         if (_customIconImage != null && _customIconLoadedFrom == path) return _customIconImage;
+        _customIconImage = null;
+        _customIconLoadedFrom = null;
         try
         {
             var bmp = new BitmapImage();
@@ -783,7 +868,7 @@ public class NetworkWidget : WidgetVisual
 {
     private ulong _lastReceived, _lastSent;
     private bool _initialized;
-    private DateTime _lastTime = DateTime.UtcNow;
+    private long _lastTimestamp = Stopwatch.GetTimestamp();
     private double _downKbps, _upKbps;
 
     public NetworkWidget(DockItem item, double size) : base(item, size) { }
@@ -802,8 +887,9 @@ public class NetworkWidget : WidgetVisual
                 sent += (ulong)Math.Max(0, stats.BytesSent);
             }
 
-            var now = DateTime.UtcNow;
-            double dt = (now - _lastTime).TotalSeconds;
+            long now = Stopwatch.GetTimestamp();
+            double dt = MagnificationEngine.MonotonicElapsedSeconds(_lastTimestamp, now);
+            if (double.IsNaN(dt) || dt < 0) dt = 0;
             if (_initialized && dt > 0.05)
             {
                 // The aggregate totals can drop (an interface going down or being
@@ -815,7 +901,7 @@ public class NetworkWidget : WidgetVisual
                 _upKbps = dTx * 8.0 / dt / 1024.0;
             }
             _lastReceived = received; _lastSent = sent;
-            _lastTime = now;
+            _lastTimestamp = now;
             _initialized = true;
         }
         catch { /* keep last */ }
@@ -990,41 +1076,272 @@ public class GpuWidget : WidgetVisual
 {
     private double _percent;
     private string _gpuName = string.Empty;
-    private int _querying; // 0/1 flag, flipped with Interlocked (UI sets, pool clears)
+    private int _generation;
+    private bool _queryPending;
 
-    // Adapter LUIDs seen by the most recent background query. The right-click
-    // menu reads this cache instead of running a heavy WMI scan (500+ instances)
-    // on the UI thread, which could freeze the dock for seconds or fail and leave
-    // the "pick a GPU" submenu missing.
-    private static readonly List<string> _cachedLuids = new();
-    private static readonly object _cacheLock = new();
+    // A snapshot contains all data needed by every GPU widget, not just LUIDs.
+    // The list and dictionaries are never mutated after publication.
+    private sealed class GpuSnapshot
+    {
+        public GpuSnapshot(
+            List<string> luids,
+            Dictionary<(string Luid, int Eng), double> engineTotals,
+            Dictionary<string, HashSet<string>> engineTypes,
+            bool success = true)
+        {
+            Luids = luids.AsReadOnly();
+            EngineTotals = engineTotals;
+            EngineTypes = engineTypes;
+            Success = success;
+        }
+
+        public IReadOnlyList<string> Luids { get; }
+        public Dictionary<(string Luid, int Eng), double> EngineTotals { get; }
+        public Dictionary<string, HashSet<string>> EngineTypes { get; }
+        public bool Success { get; }
+    }
+
+    private sealed class CallbackRegistration
+    {
+        public CallbackRegistration(
+            System.Windows.Threading.Dispatcher dispatcher,
+            Action<GpuSnapshot> callback)
+        {
+            Dispatcher = dispatcher;
+            Callback = callback;
+        }
+
+        public System.Windows.Threading.Dispatcher Dispatcher { get; }
+        public Action<GpuSnapshot> Callback { get; }
+    }
+
+    /// <summary>
+    /// Shared single-flight WMI query and TTL cache. Concurrent widgets and menu
+    /// requests subscribe to the same background query instead of each querying
+    /// WMI independently.
+    /// </summary>
+    private static class GpuQueryService
+    {
+        private const double CacheTtlSeconds = 5.0;
+        private static readonly object Sync = new();
+        private static readonly List<CallbackRegistration> Callbacks = new();
+        private static GpuSnapshot? _cache;
+        private static System.Threading.Tasks.Task? _inFlight;
+        private static long _cacheTimestamp;
+
+        public static void Request(
+            System.Windows.Threading.Dispatcher dispatcher,
+            Action<GpuSnapshot> callback)
+        {
+            GpuSnapshot? cached = null;
+            lock (Sync)
+            {
+                if (IsCacheValidLocked())
+                {
+                    cached = _cache;
+                }
+                else
+                {
+                    Callbacks.Add(new CallbackRegistration(dispatcher, callback));
+                    if (_inFlight == null)
+                        _inFlight = System.Threading.Tasks.Task.Run(QueryAndPublish);
+                    return;
+                }
+            }
+
+            if (cached != null)
+                Publish(new CallbackRegistration(dispatcher, callback), cached);
+        }
+
+        public static IReadOnlyList<string> GetCachedLuids(out bool refresh)
+        {
+            lock (Sync)
+            {
+                refresh = !IsCacheValidLocked();
+                return _cache != null ? _cache.Luids : Array.Empty<string>();
+            }
+        }
+
+        private static bool IsCacheValidLocked()
+        {
+            if (_cache == null) return false;
+            double elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - _cacheTimestamp)
+                / (double)System.Diagnostics.Stopwatch.Frequency;
+            return elapsed >= 0 && elapsed < CacheTtlSeconds;
+        }
+
+        private static void QueryAndPublish()
+        {
+            GpuSnapshot snapshot;
+            try
+            {
+                snapshot = QuerySnapshot();
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"GPU query failed: {ex.Message}");
+                snapshot = new GpuSnapshot(
+                    new List<string>(),
+                    new Dictionary<(string Luid, int Eng), double>(),
+                    new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase),
+                    success: false);
+            }
+
+            CallbackRegistration[] callbacks;
+            lock (Sync)
+            {
+                if (snapshot.Success)
+                {
+                    _cache = snapshot;
+                    _cacheTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+                }
+                callbacks = Callbacks.ToArray();
+                Callbacks.Clear();
+                _inFlight = null;
+            }
+
+            foreach (var registration in callbacks)
+                Publish(registration, snapshot);
+        }
+
+        private static void Publish(CallbackRegistration registration, GpuSnapshot snapshot)
+        {
+            try
+            {
+                if (registration.Dispatcher.CheckAccess())
+                    registration.Callback(snapshot);
+                else
+                    registration.Dispatcher.BeginInvoke(new Action(() => registration.Callback(snapshot)));
+            }
+            catch { /* dispatcher shutting down */ }
+        }
+
+        private static GpuSnapshot QuerySnapshot()
+        {
+            using var searcher = new ManagementObjectSearcher(
+                "SELECT Name, UtilizationPercentage FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine");
+
+            // Sum each engine's per-process utilisation, grouped by (adapter, engine).
+            var engineTotals = new Dictionary<(string Luid, int Eng), double>();
+            var engTypes = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+            var luids = new List<string>();
+            using var results = searcher.Get(); // the collection owns unmanaged WMI handles
+            foreach (ManagementObject mo in results)
+            {
+                using (mo)
+                {
+                    string name = mo["Name"]?.ToString() ?? string.Empty;
+                    var m = GpuWidget.EngineInstance.Match(name);
+                    if (!m.Success) continue;
+                    string luid = m.Groups[1].Value + "_" + m.Groups[2].Value;
+                    if (!int.TryParse(m.Groups[3].Value, out int eng)) continue;
+                    double util = 0;
+                    var raw = mo["UtilizationPercentage"];
+                    if (raw != null) double.TryParse(raw.ToString(), out util);
+
+                    if (!luids.Contains(luid)) luids.Add(luid);
+                    if (!engTypes.TryGetValue(luid, out var types))
+                    {
+                        types = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        engTypes[luid] = types;
+                    }
+                    types.Add(m.Groups[4].Value);
+                    var key = (luid, eng);
+                    engineTotals[key] = engineTotals.GetValueOrDefault(key) + util;
+                }
+            }
+
+            luids.Sort(StringComparer.OrdinalIgnoreCase);
+            luids = GpuWidget.FilterRealAdapters(luids, engTypes);
+            return new GpuSnapshot(luids, engineTotals, engTypes);
+        }
+    }
 
     public GpuWidget(DockItem item, double size) : base(item, size) { }
 
     public override void Update()
     {
-        // WMI can be slow (especially the first call); run it on a background
-        // thread and repaint when the result lands, so the UI thread is never blocked.
-        if (System.Threading.Interlocked.Exchange(ref _querying, 1) == 1) return;
+        if (_queryPending) return;
+        _queryPending = true;
+        int generation = _generation;
         string selected = Item?.WidgetGpu ?? string.Empty;
-        System.Threading.Tasks.Task.Run(() =>
+        try
         {
-            try { QueryGpu(selected); }
-            catch { /* keep the last value */ }
-            finally
+            GpuQueryService.Request(System.Windows.Threading.Dispatcher.CurrentDispatcher, snapshot =>
             {
-                System.Threading.Interlocked.Exchange(ref _querying, 0);
-                try
-                {
-                    Dispatcher.BeginInvoke(new Action(() =>
-                    {
-                        RebuildReflectionBitmap();
-                        InvalidateVisual();
-                    }));
-                }
-                catch { /* dispatcher shutting down */ }
+                // StopTimer invalidates this request. A newer request may already
+                // be pending, so a stale callback must not clear its flag.
+                if (generation != _generation) return;
+                _queryPending = false;
+                ApplySnapshot(snapshot, selected);
+                RebuildReflectionBitmap();
+                InvalidateVisual();
+            });
+        }
+        catch
+        {
+            _queryPending = false;
+        }
+    }
+
+    public override void StopTimer()
+    {
+        base.StopTimer();
+        System.Threading.Interlocked.Increment(ref _generation);
+        _queryPending = false;
+    }
+
+    private void ApplySnapshot(GpuSnapshot snapshot, string selected)
+    {
+        if (!snapshot.Success) return; // keep the last good value on WMI failure
+        var luids = snapshot.Luids;
+        if (luids.Count == 0)
+        {
+            _percent = 0;
+            _gpuName = string.Empty;
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(selected) &&
+            !luids.Any(l => l.Equals(selected, StringComparison.OrdinalIgnoreCase)))
+            selected = string.Empty;
+
+        double percent = -1;
+        string matchedLuid = string.Empty;
+        foreach (var luid in luids)
+        {
+            double adapterUtil = 0;
+            foreach (var entry in snapshot.EngineTotals)
+            {
+                if (entry.Key.Luid == luid && entry.Value > adapterUtil) adapterUtil = entry.Value;
             }
-        });
+            adapterUtil = Math.Clamp(adapterUtil, 0, 100);
+
+            bool match = string.IsNullOrEmpty(selected)
+                ? percent < 0
+                : luid.Equals(selected, StringComparison.OrdinalIgnoreCase);
+            if (match)
+            {
+                percent = adapterUtil;
+                matchedLuid = luid;
+                if (!string.IsNullOrEmpty(selected)) break;
+            }
+        }
+
+        if (percent >= 0)
+        {
+            int idx = -1;
+            for (int i = 0; i < luids.Count; i++)
+            {
+                if (luids[i].Equals(matchedLuid, StringComparison.OrdinalIgnoreCase))
+                {
+                    idx = i;
+                    break;
+                }
+            }
+            _percent = percent;
+            _gpuName = idx >= 0 ? "GPU " + idx : matchedLuid;
+        }
     }
 
     // Matches the adapter LUID, engine index and engine type inside a GPUEngine
@@ -1049,151 +1366,22 @@ public class GpuWidget : WidgetVisual
         return luids.Where(l => !IsVirtual(l, engTypes)).ToList();
     }
 
-    private void QueryGpu(string selected)
-    {
-        using var searcher = new ManagementObjectSearcher(
-            "SELECT Name, UtilizationPercentage FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine");
-
-        // Sum each engine's per-process utilisation, grouped by (adapter, engine).
-        var engineTotals = new Dictionary<(string Luid, int Eng), double>();
-        var engTypes = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
-        var luids = new List<string>();
-        using var results = searcher.Get(); // the collection owns unmanaged WMI handles
-        foreach (ManagementObject mo in results)
-        {
-            using (mo)
-            {
-                string name = mo["Name"]?.ToString() ?? string.Empty;
-                var m = EngineInstance.Match(name);
-                if (!m.Success) continue;
-                string luid = m.Groups[1].Value + "_" + m.Groups[2].Value;
-                int eng = int.Parse(m.Groups[3].Value);
-                double util = 0;
-                var raw = mo["UtilizationPercentage"];
-                if (raw != null) double.TryParse(raw.ToString(), out util);
-
-                if (!luids.Contains(luid)) luids.Add(luid);
-                if (!engTypes.TryGetValue(luid, out var types))
-                {
-                    types = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    engTypes[luid] = types;
-                }
-                types.Add(m.Groups[4].Value);
-                var key = (luid, eng);
-                engineTotals[key] = engineTotals.GetValueOrDefault(key) + util;
-            }
-        }
-
-        luids.Sort(StringComparer.OrdinalIgnoreCase);
-        // Hide virtual/software render adapters (single "3D" engine) when real GPUs exist.
-        luids = FilterRealAdapters(luids, engTypes);
-
-        // Refresh the shared cache so the right-click menu can list adapters
-        // without a heavy synchronous WMI scan on the UI thread.
-        lock (_cacheLock)
-        {
-            _cachedLuids.Clear();
-            _cachedLuids.AddRange(luids);
-        }
-
-        // If the saved selection is no longer present (e.g. a virtual adapter that
-        // is now hidden), fall back to the first real adapter.
-        if (!string.IsNullOrEmpty(selected) &&
-            !luids.Any(l => l.Equals(selected, StringComparison.OrdinalIgnoreCase)))
-        {
-            selected = string.Empty;
-        }
-
-        // Per adapter: the busiest engine's total load is the adapter's utilisation.
-        double percent = -1;
-        string matchedLuid = string.Empty;
-        foreach (var luid in luids)
-        {
-            double adapterUtil = 0;
-            foreach (var entry in engineTotals)
-            {
-                if (entry.Key.Luid == luid && entry.Value > adapterUtil) adapterUtil = entry.Value;
-            }
-            adapterUtil = Math.Clamp(adapterUtil, 0, 100);
-
-            // No explicit selection: take the first adapter. Otherwise match by LUID.
-            bool match = string.IsNullOrEmpty(selected)
-                ? percent < 0
-                : luid.Equals(selected, StringComparison.OrdinalIgnoreCase);
-            if (match)
-            {
-                percent = adapterUtil;
-                matchedLuid = luid;
-                if (!string.IsNullOrEmpty(selected)) break;
-            }
-        }
-
-        if (percent >= 0)
-        {
-            int idx = luids.FindIndex(l => l.Equals(matchedLuid, StringComparison.OrdinalIgnoreCase));
-            string name = idx >= 0 ? "GPU " + idx : matchedLuid;
-            // Publish on the UI thread: RenderWidget/GetTooltipInfo read these on
-            // the UI thread and a double write from the query thread is not atomic.
-            Dispatcher.BeginInvoke(new Action(() =>
-            {
-                _percent = percent;
-                _gpuName = name;
-            }));
-        }
-    }
-
     /// <summary>
-    /// The graphics adapters visible to the GPU performance counters, by LUID
-    /// (sorted). Used by the right-click menu to offer a choice when there is
-    /// more than one; the menu labels them "GPU 0", "GPU 1", … (zero-based, the same
-    /// numbering the widget label shows).
+    /// Returns the cached adapter list immediately and schedules a background
+    /// refresh when the TTL has expired. An optional callback is invoked on the
+    /// UI dispatcher when a fresh list is available for asynchronous menu
+    /// population; no WMI query is performed on the calling thread.
     /// </summary>
-    public static IReadOnlyList<string> GetAvailableGpus()
+    public static IReadOnlyList<string> GetAvailableGpus(Action<IReadOnlyList<string>>? onUpdated = null)
     {
-        // Fast path: the background query keeps this cache fresh, so the menu
-        // normally opens instantly without touching WMI on the UI thread.
-        lock (_cacheLock)
+        var luids = GpuQueryService.GetCachedLuids(out bool refresh);
+        if (refresh || onUpdated != null)
         {
-            if (_cachedLuids.Count > 0) return _cachedLuids.ToList();
-        }
-
-        // Slow path (first ever call, before any background query has run):
-        // enumerate the adapters once and seed the cache.
-        var luids = new List<string>();
-        var engTypes = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            using var searcher = new ManagementObjectSearcher(
-                "SELECT Name FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine");
-            using var results = searcher.Get(); // the collection owns unmanaged WMI handles
-            foreach (ManagementObject mo in results)
-            {
-                using (mo)
+            GpuQueryService.Request(System.Windows.Threading.Dispatcher.CurrentDispatcher,
+                snapshot =>
                 {
-                    string name = mo["Name"]?.ToString() ?? string.Empty;
-                    var m = EngineInstance.Match(name);
-                    if (!m.Success) continue;
-                    string luid = m.Groups[1].Value + "_" + m.Groups[2].Value;
-                    if (!luids.Contains(luid)) luids.Add(luid);
-                    if (!engTypes.TryGetValue(luid, out var types))
-                    {
-                        types = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        engTypes[luid] = types;
-                    }
-                    types.Add(m.Groups[4].Value);
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            Logger.Warn($"GPU adapter enumeration failed: {ex.Message}");
-        }
-        luids.Sort(StringComparer.OrdinalIgnoreCase);
-        luids = FilterRealAdapters(luids, engTypes);
-        lock (_cacheLock)
-        {
-            _cachedLuids.Clear();
-            _cachedLuids.AddRange(luids);
+                    if (snapshot.Success) onUpdated?.Invoke(snapshot.Luids);
+                });
         }
         return luids;
     }
@@ -1206,8 +1394,6 @@ public class GpuWidget : WidgetVisual
 
     protected override void RenderWidget(DrawingContext dc)
     {
-        // Label shows which adapter is monitored ("GPU 0", "GPU 1", …); falls back
-        // to plain "GPU" until the first background query has run.
         DrawGauge(dc, _percent, string.IsNullOrEmpty(_gpuName) ? "GPU" : _gpuName, _percent >= 90, WidgetSize, ResolveAccentColor());
     }
 }
@@ -1288,6 +1474,15 @@ public class RecycleBinWidget : WidgetVisual
     private ImageSource? _binIconFull;
     private string? _binIconFullLoadedFrom;
 
+    protected override void ClearCustomIconCaches()
+    {
+        base.ClearCustomIconCaches();
+        _binIconEmpty = null;
+        _binIconEmptyLoadedFrom = null;
+        _binIconFull = null;
+        _binIconFullLoadedFrom = null;
+    }
+
     /// <summary>
     /// Loads (and caches) the user icon for the given bin state. Returns null when
     /// no icon is configured or the file cannot be read, so the caller falls back
@@ -1327,8 +1522,9 @@ public class RecycleBinWidget : WidgetVisual
     {
         try
         {
-            NativeMethods.SHEmptyRecycleBin(IntPtr.Zero, null,
+            int hr = NativeMethods.SHEmptyRecycleBin(IntPtr.Zero, null,
                 NativeMethods.SHERB_NOCONFIRMATION | NativeMethods.SHERB_NOPROGRESSUI | NativeMethods.SHERB_NOSOUND);
+            if (hr < 0) System.Runtime.InteropServices.Marshal.ThrowExceptionForHR(hr);
             Update();
             InvalidateVisual();
         }
@@ -1342,9 +1538,10 @@ public class RecycleBinWidget : WidgetVisual
 /// <summary>Factory: creates the widget visual for a given kind.</summary>
 public static class WidgetFactory
 {
-    public static WidgetVisual? Create(WidgetKind kind, DockItem item, double size)
+    public static WidgetVisual? Create(
+        WidgetKind kind, DockItem item, double size, IconService? iconService = null)
     {
-        return kind switch
+        WidgetVisual? widget = kind switch
         {
             WidgetKind.Cpu => new CpuWidget(item, size),
             WidgetKind.Ram => new RamWidget(item, size),
@@ -1356,5 +1553,7 @@ public static class WidgetFactory
             WidgetKind.RecycleBin => new RecycleBinWidget(item, size),
             _ => null
         };
+        widget?.AttachIconService(iconService);
+        return widget;
     }
 }

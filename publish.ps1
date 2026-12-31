@@ -38,6 +38,14 @@ if (-not $OutputDirectory) {
     if ($SelfContained) { $scSuffix = '-selfcontained' }
     $OutputDirectory = Join-Path $repoRoot ('publish\' + $Configuration + '\' + $Runtime + $scSuffix)
 }
+$outputFull = [System.IO.Path]::GetFullPath($OutputDirectory)
+$outputRoot = [System.IO.Path]::GetPathRoot($outputFull).TrimEnd('\')
+$OutputDirectory = $outputFull.TrimEnd('\')
+$repoRootFull = [System.IO.Path]::GetFullPath($repoRoot).TrimEnd('\')
+if ($OutputDirectory -eq $repoRootFull -or $OutputDirectory -eq $outputRoot -or
+    $repoRootFull.StartsWith($OutputDirectory + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Refusing to clean output directory that contains the repository: $OutputDirectory"
+}
 
 Write-Host '=== DancingDock publish ===' -ForegroundColor Cyan
 Write-Host "Configuration : $Configuration"
@@ -57,7 +65,10 @@ if (-not $SkipTests) {
     Write-Host ''
 }
 
-# 2. Publish.
+# 2. Publish into an empty directory so stale files cannot be packaged or
+# mistaken for a successful new publish.
+if (Test-Path $OutputDirectory) { Remove-Item $OutputDirectory -Recurse -Force }
+New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 Write-Host '--- Publishing ---' -ForegroundColor Yellow
 $scFlag = 'false'
 if ($SelfContained) { $scFlag = 'true' }
@@ -76,15 +87,25 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-# 3. Report.
+# 3. Verify the expected application and runtime files before reporting success.
 $exe = Join-Path $OutputDirectory 'DancingDock.exe'
-if (Test-Path $exe) {
-    $size = [math]::Round((Get-Item $exe).Length / 1KB, 1)
-    $total = [math]::Round(((Get-ChildItem $OutputDirectory -Recurse | Measure-Object -Property Length -Sum).Sum / 1MB), 1)
-    Write-Host ''
-    Write-Host 'Publish complete.' -ForegroundColor Green
-    Write-Host "  Executable : $exe ($size KB)"
-    Write-Host "  Total size : $total MB"
-} else {
-    Write-Host 'Publish complete (no DancingDock.exe found in output).' -ForegroundColor Yellow
+$requiredFiles = @(
+    $exe,
+    (Join-Path $OutputDirectory 'DancingDock.dll'),
+    (Join-Path $OutputDirectory 'DancingDock.runtimeconfig.json')
+)
+if ($SelfContained) {
+    $requiredFiles += (Join-Path $OutputDirectory 'coreclr.dll')
 }
+$missing = @($requiredFiles | Where-Object { -not (Test-Path $_ -PathType Leaf) })
+if ($missing.Count -gt 0) {
+    Write-Host "Publish incomplete; missing: $($missing -join ', ')" -ForegroundColor Red
+    exit 1
+}
+
+$size = [math]::Round((Get-Item $exe).Length / 1KB, 1)
+$total = [math]::Round(((Get-ChildItem $OutputDirectory -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1MB), 1)
+Write-Host ''
+Write-Host 'Publish complete.' -ForegroundColor Green
+Write-Host "  Executable : $exe ($size KB)"
+Write-Host "  Total size : $total MB"

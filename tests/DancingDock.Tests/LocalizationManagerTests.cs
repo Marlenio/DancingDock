@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Globalization;
 using DancingDock.Localization;
 using Xunit;
 
@@ -9,6 +11,12 @@ namespace DancingDock.Tests;
 /// </summary>
 public class LocalizationManagerTests
 {
+    private static Dictionary<string, string> Table(string name) =>
+        (Dictionary<string, string>)typeof(LocalizationManager)
+            .GetField(name, System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Static)!
+            .GetValue(null)!;
+
     [Fact]
     public void DefaultLanguage_IsEnOrIt()
     {
@@ -35,10 +43,18 @@ public class LocalizationManagerTests
     [Fact]
     public void SetLanguage_Unknown_FallsBackToSystemCulture()
     {
-        var loc = new LocalizationManager("en");
-        loc.SetLanguage("fr");
-        // Unknown languages resolve to the system UI culture (en or it on this OS).
-        Assert.Contains(loc.Language, new[] { "en", "it" });
+        var previous = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("it-IT");
+            var loc = new LocalizationManager("en");
+            loc.SetLanguage("fr");
+            Assert.Equal("it", loc.Language);
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = previous;
+        }
     }
 
     [Fact]
@@ -65,10 +81,23 @@ public class LocalizationManagerTests
     [Fact]
     public void Get_MissingInItalian_FallsBackToEnglish()
     {
-        // A key that exists in En must never return the raw key when Italian is active.
-        var loc = new LocalizationManager("it");
-        string value = loc.Get("Settings");
-        Assert.NotEqual("Settings", value);
+        // The production tables currently have the same keys. Inject a unique
+        // English-only key temporarily so the fallback path is exercised without
+        // changing application source.
+        var en = Table("En");
+        var it = Table("It");
+        string key = "Test_EnglishOnly_" + Guid.NewGuid().ToString("N");
+        en[key] = "English fallback";
+        try
+        {
+            Assert.False(it.ContainsKey(key));
+            var loc = new LocalizationManager("it");
+            Assert.Equal("English fallback", loc.Get(key));
+        }
+        finally
+        {
+            en.Remove(key);
+        }
     }
 
     [Fact]

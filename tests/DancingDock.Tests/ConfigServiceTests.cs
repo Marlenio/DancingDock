@@ -92,15 +92,24 @@ public class ConfigServiceTests : IDisposable
     }
 
     [Fact]
-    public void Save_CreatesBackup_OnSecondSave()
+    public void Save_CreatesBackup_OfPreviousConfig_OnSecondSave()
     {
         var service = new ConfigService(_tempDir);
 
-        service.Save(new AppConfig());
+        var first = new AppConfig();
+        first.Settings.IconSize = 48;
+        var second = new AppConfig();
+        second.Settings.IconSize = 72;
+
+        service.Save(first);
         Assert.False(File.Exists(service.BackupFilePath), "no backup after first save");
 
-        service.Save(new AppConfig());
+        service.Save(second);
         Assert.True(File.Exists(service.BackupFilePath), "backup created on second save");
+
+        var backup = service.ImportFrom(service.BackupFilePath);
+        Assert.Equal(48, backup.Settings.IconSize);
+        Assert.Equal(72, service.Load().Settings.IconSize);
     }
 
     [Fact]
