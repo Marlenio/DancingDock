@@ -4,6 +4,19 @@ All notable changes to DancingDock are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.4.0.1] — Documentation: project-wide AI-assistance note
+
+### Changed
+
+- **The README's AI-Assisted Development note uses the project-wide wording.** The
+  paragraph that named the assistant tool and the model behind it ("Strata, powered
+  by Claude") was wrong and is gone; the section now carries the same two sentences
+  used by the other projects — developed with the assistance of Artificial
+  Intelligence (AI), and AI tools used to support software design, source code
+  generation, debugging, and documentation.
+- **Version bump only otherwise.** No behaviour or code change since 0.4.0.0; the
+  project file pins `0.4.0.1` so every shipped file reports the release number.
+
 ## [0.4.0.0] — Bar activation on mouse-over, adjustable launch effect size
 
 ### Added
